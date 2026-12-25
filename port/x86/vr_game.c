@@ -10,6 +10,7 @@
 #include "host_x86.h"
 #include "moves.h"
 #include "xr.h"
+#include "vr.h"
 
 #define A(k) L32(c->esp + 4 + 4 * (u32)(k))                 /* a function's arguments, before it is called on */
 #define BACKTO(v) do { c->eax = (u32)(v); c->esp += 4; return; } while (0)
@@ -239,6 +240,18 @@ static void rounded(Cpu *c)                                  /* points, how fine
         S8(like + PLACE, L8(like + PLACE) | 4);
     }
 }
+/* Rounding is half of the work in a level full of fish, and the program rounds what is far away as finely as what is near. When there is no time for a
+   picture to every refresh, what stands further away than this stays flat; it comes nearer until there is (HOOK_tick_picture). In the camera's units. */
+enum { ROUND_NEAR = 60, ROUND_FAR = 600 };
+static float g_round = ROUND_FAR;
+void HOOK_smooth_fine(Cpu *c)                                /* into how many pieces an edge goes: three corners, policy, why not */
+{
+    const u32 why = A(4);
+    ORIG_smooth_fine(c);
+    if ((i32)c->eax < 2 || !g_next || g_round >= ROUND_FAR) return;
+    float d = 0; for (u32 k = 0; k < 3; ++k) d += POS(12 + k) * POS(12 + k);         /* the model's place, not the triangle's: no gaps within one */
+    if (d > g_round * g_round) { c->eax = 1; if (why) S32(why, 3); }
+}
 void HOOK_smooth_grid(Cpu *c) { if (vr()) S32(AT_smooth_defer, 0); ORIG_smooth_grid(c); }        /* never kept whole for the program's own graphics card */
 void HOOK_smooth_grid_cpu(Cpu *c)
 {
@@ -461,6 +474,10 @@ void HOOK_gpu_configure(Cpu *c)
 
 /* ---------------------------------------------------------------- the 2D over it, and the present */
 #define MINE(name) if (!g_at) { ORIG_##name(c); return; }
+/* RenderScale is only the 2D's here, which the processor puts together for every picture: 4 is as fine as the headset shows it, more only costs pictures */
+static void scale4(Cpu *c) { if ((i32)c->eax > 4 && vr()) c->eax = 4; }
+void HOOK_scale(Cpu *c) { ORIG_scale(c); scale4(c); }
+void HOOK_scale_auto(Cpu *c) { ORIG_scale_auto(c); scale4(c); }
 void HOOK_present_enabled(Cpu *c) { MINE(present_enabled) BACKTO(card_ok()); }
 void HOOK_card_held(Cpu *c) { MINE(card_held) BACKTO(g_kept); }
 void HOOK_card_fade(Cpu *c) { MINE(card_fade) if (g_kept) { g_card.fade = fade256((i32)A(0) * 256); g_card.white = A(1) != 0; } BACKTO(0); }
@@ -660,12 +677,16 @@ void HOOK_tick_picture(Cpu *c)
     ORIG_tick_picture(c);
     int64_t last, period = 0; int waiting;
     if (!vr() || !g_kept || !g_kind || !L32(AT_tick_waits) || (xr_refresh(&last, &period, &waiting), period <= 0) || !x86_call(c, AT_tick_owns, 0, NULL)) return;
+    static int alone; if (!alone) { alone = 1; win_core(7); }
     const double len = (double)L64(AT_tick_len) / 1e7, spent = (double)(i64)(win_now() - L64(AT_tick_t0)) / 1e7;
     int n = (int)(len * 1e9 / (double)period + 0.5);
     double cost; memcpy(&cost, AT(AT_tick_cost), 8);
     /* The pictures in the row are shown meanwhile: half of that time may be used too. The next tick then starts later and waits less. */
     const double slack = (double)waiting * (double)period / 2e9;
-    if (n < 2 || n > 8 || spent + 1.2e-3 * cost * (n - 1) > len + slack) return;   /* no room: the program's own way */
+    const double need = (spent + 1.04e-3 * cost * (n - 1)) / len;             /* of the time there is */
+    if (need > 0.95) g_round = fmaxf(ROUND_NEAR, g_round * 0.94f);
+    else if (need < 0.8) g_round = fminf(ROUND_FAR, g_round * 1.005f);
+    if (n < 2 || n > 8 || need * len > len + slack) return;   /* no room: the program's own way */
     static int full; full = waiting > 1 ? full + 1 : 0;
     if (full > 60) { full = 0; --n; }                                         /* two seconds with more in the row than it needs: one less, so what is seen is newer */
     for (int k = 1; k < n; ++k) {

@@ -51,6 +51,7 @@ int main(void)
     vr_level(down, r);
     for (int i = 0; i < 3; ++i) for (int k = 0; k < 3; ++k) leant[i][k] = floor3[i][0] * r[0][k] + floor3[i][1] * r[1][k] + floor3[i][2] * r[2][k];
     assert(vr_floor(leant, r[1], eye0, &h)); NEAR(h, -3);
+    assert(vr_ground(-3, 1, 9) == -3 && vr_ground(-1e6f, 1, 9) == 1 && vr_ground(-1e6f, 10, 9) == -1e6f && vr_ground(-1e6f, 1e6f, 9) == -1e6f);   /* ... inside a hill; under a roof */
     /* the ways to see a level: Mario stands 6 right, 26 down, 65 ahead of a camera that looks 0.5 to the left and 0.5 down */
     const float sy = sinf(0.5f), cy = cosf(0.5f);
     int32_t both[12] = {0};                                                    /* world to camera, by columns: the turn, then the tilt */

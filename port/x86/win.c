@@ -488,10 +488,17 @@ static void thread_end(u32 code)
     me = NULL; free(t);
     win_leave();
 }
+/* The headset gives a game its cores 5 to 7 (xr.c); 7 is a quarter faster: for the game's own thread alone, from its first level on. What it starts goes where there is room. */
+void win_core(int first)
+{
+    cpu_set_t s; CPU_ZERO(&s);
+    for (int k = first; k < 8; ++k) CPU_SET(k, &s);
+    sched_setaffinity(0, sizeof s, &s);
+}
 static void signal_stack(void) { stack_t s = {.ss_sp = malloc(65536 * 4), .ss_size = 65536 * 4}; sigaltstack(&s, NULL); }
 static void *thread_main(void *p)
 {
-    me = p; signal_stack();
+    me = p; signal_stack(); if (host_on()) win_core(5);
     win_enter();
     char n[16]; snprintf(n, sizeof n, "%.15s", x86_name(me->start) + (x86_name(me->start)[0] == '?')); if (n[0]) pthread_setname_np(pthread_self(), n);
     callbacks(me->now, 2);
@@ -785,7 +792,7 @@ enum { HELPERS = 2 };
 static struct { sem_t go; Thread *t; int y0, y1; } g_help[HELPERS]; static sem_t g_helped; static u32 g_rows_fn, g_rows_ctx;
 static void *help_main(void *x)
 {
-    const long k = (long)x; me = g_help[k].t; me->loose = 1;
+    const long k = (long)x; me = g_help[k].t; me->loose = 1; if (host_on()) win_core(5);
     for (;;) { while (sem_wait(&g_help[k].go)) { } const u32 a[3] = {g_rows_ctx, (u32)g_help[k].y0, (u32)g_help[k].y1}; x86_call(&me->cpu, g_rows_fn, 3, a); sem_post(&g_helped); }
     return NULL;
 }

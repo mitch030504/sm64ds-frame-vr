@@ -31,7 +31,8 @@
 #define PANEL_FAR 2.0f             /* the panel with a level's 2D */
 #define PANEL_WIDE 2.2f
 #define HOLD_RECENTRE 1.0          /* seconds on the View button */
-#define EYES_OVER_GROUND 0.6f      /* metres at least */
+#define EYES_OVER_GROUND 0.6f      /* metres: softly up to there */
+#define EYES_AT_LEAST 0.3f         /* at once */
 
 #define FUNCTIONS(X) X(xrEnumerateInstanceExtensionProperties) X(xrCreateInstance)
 #define INSTANCE_FUNCTIONS(X) X(xrDestroyInstance) X(xrGetInstanceProperties) X(xrPollEvent) X(xrResultToString) X(xrStringToPath) X(xrGetSystem) \
@@ -84,6 +85,14 @@ static XrVector3f turn(XrQuaternionf q, XrVector3f v)
 {
     const XrVector3f t = {2 * (q.y * v.z - q.z * v.y), 2 * (q.z * v.x - q.x * v.z), 2 * (q.x * v.y - q.y * v.x)};
     return (XrVector3f){v.x + q.w * t.x + q.y * t.z - q.z * t.y, v.y + q.w * t.y + q.z * t.x - q.x * t.z, v.z + q.w * t.z + q.x * t.y - q.y * t.x};
+}
+/* the turning that brings the first two axes there (both of length 1, square to each other) */
+static XrQuaternionf vr_turn_of(const float x[3], const float y[3])
+{
+    const float z[3] = {x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]};
+    const XrQuaternionf q = {copysignf(sqrtf(fmaxf(0, 1 + x[0] - y[1] - z[2])) / 2, y[2] - z[1]), copysignf(sqrtf(fmaxf(0, 1 - x[0] + y[1] - z[2])) / 2, z[0] - x[2]),
+                             copysignf(sqrtf(fmaxf(0, 1 - x[0] - y[1] + z[2])) / 2, x[1] - y[0]), sqrtf(fmaxf(0, 1 + x[0] + y[1] + z[2])) / 2};
+    return q;
 }
 static XrQuaternionf inverse(XrQuaternionf q) { return (XrQuaternionf){-q.x, -q.y, -q.z, q.w}; }
 #define NOWHERE ((XrPosef){{0, 0, 0, 1}, {0, 0, 0}})
@@ -312,7 +321,7 @@ static void frame_send(void)
 typedef struct { GxBuffer buf; int w, h, dst[4], state, frame, over, bands, band[16][2]; unsigned serial; } Shot;   /* serial: the panel's goes up with this picture (vr.h); band: its rows with something in them */
 enum { S_FREE, S_FILL, S_READY, S_GPU };
 static Shot g_shot[2 * (GX_FRAMES + 3) + 6];       /* the panel has one for every picture that waits */
-static Chain g_screen, g_over, g_dot;
+static Chain g_screen, g_over, g_dot, g_beam;
 static int g_screen_dst[4], g_over_dst[4];           /* the second under g_lock */
 
 static int shot_put(const uint8_t *row0, int64_t stride, const uint32_t *const *row, int w, int h, const int *dst, unsigned serial)
@@ -536,26 +545,29 @@ static int eyes_draw(VkCommandBuffer cb, Eyes *e, GxScene *scene, const float *c
     return 1;
 }
 
-/* where the controller points: a white dot with a dark rim */
-static void dot_make(void)
+/* a small picture that never changes, of premultiplied white and black */
+static void still_make(Chain *c, uint32_t w, uint32_t h, void (*look)(float x, float y, float *a, float *white))
 {
-    enum { N = 64 };
     GxBuffer b;
-    if (!chain_make(&g_dot, N, N, 1, VK_FORMAT_B8G8R8A8_SRGB, XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT)) return;
-    gx_buffer(&b, N * N * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-    for (int i = 0; i < N * N; ++i) {
-        const float r = hypotf((float)(i % N) - 31.5f, (float)(i / N) - 31.5f);
-        const float a = fminf(fmaxf(31.0f - r, 0), 1), c = fminf(fmaxf(22.0f - r, 0), 1);
-        const uint32_t v = (uint32_t)(255 * c * a);
+    if (!chain_make(c, w, h, 1, VK_FORMAT_B8G8R8A8_SRGB, XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT)) return;
+    gx_buffer(&b, w * h * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    for (uint32_t i = 0; i < w * h; ++i) {
+        float a = 0, white = 0;
+        look((float)(i % w) - (float)(w - 1) / 2, (float)(i / w) - (float)(h - 1) / 2, &a, &white);
+        const uint32_t v = (uint32_t)(255 * white * a);
         ((uint32_t *)b.at)[i] = (uint32_t)(255 * a) << 24 | v << 16 | v << 8 | v;
     }
-    const VkImage to = chain_take(&g_dot);
-    copy_to(frame_open(), b.buf, to, N, N);
+    const VkImage to = chain_take(c);
+    copy_to(frame_open(), b.buf, to, w, h);
     frame_send();
     vkWaitForFences(g_vk.dev, 1, &g_fence[g_at], VK_TRUE, UINT64_MAX);
-    chain_give(&g_dot);
+    chain_give(c);
     gx_buffer_free(&b);
 }
+/* where the controller points: a white dot with a dark rim; and the way there from the hand, which fades out before it */
+static void dot_look(float x, float y, float *a, float *white) { const float r = hypotf(x, y); *a = fminf(fmaxf(31 - r, 0), 1); *white = fminf(fmaxf(22 - r, 0), 1); }
+static void beam_look(float x, float y, float *a, float *white) { *a = (0.35f + 0.5f * (y + 32) / 64) * fmaxf(0, 1 - fabsf(x) / 8) * fminf(1, (32 - y) / 3); *white = 1; }
+static void dot_make(void) { still_make(&g_dot, 64, 64, dot_look); still_make(&g_beam, 16, 64, beam_look); }
 
 /* ------------------------------------------------------------------------ the controllers */
 enum { B_A, B_B, B_X, B_Y, B_UP, B_DOWN, B_LEFT, B_RIGHT, B_MENU, B_VIEW, B_LS, B_RS, B_LSTICK, B_RSTICK, B_N };
@@ -572,9 +584,9 @@ static const struct { const char *name, *path; } g_flt[F_N] = {
     {"left_trigger", "/user/hand/left/input/trigger/value"}, {"right_trigger", "/user/hand/right/input/trigger/value"},
     {"left_grip", "/user/hand/left/input/squeeze/value"}, {"right_grip", "/user/hand/right/input/squeeze/value"}};
 static XrActionSet g_set;
-static XrAction g_abtn[B_N], g_aflt[F_N], g_astick[2], g_aaim, g_ahaptic, g_ashake;
-static XrSpace g_aim;
-static XrPath g_right;
+static XrAction g_abtn[B_N], g_aflt[F_N], g_astick[2], g_aaim[2], g_ahaptic[2], g_ashake;
+static XrSpace g_aim[2];
+static int g_hand = 1;               /* the one that points: 0 left, 1 right */
 
 static XrPath path_of(const char *s) { XrPath p = XR_NULL_PATH; xrStringToPath(g_inst_xr, s, &p); return p; }
 static XrAction action(const char *name, XrActionType type)
@@ -598,17 +610,19 @@ static int actions_make(void)
     for (int i = 0; i < F_N; ++i) BIND(g_aflt[i] = action(g_flt[i].name, XR_ACTION_TYPE_FLOAT_INPUT), g_flt[i].path);
     BIND(g_astick[0] = action("left_stick", XR_ACTION_TYPE_VECTOR2F_INPUT), "/user/hand/left/input/thumbstick");
     BIND(g_astick[1] = action("right_stick", XR_ACTION_TYPE_VECTOR2F_INPUT), "/user/hand/right/input/thumbstick");
-    BIND(g_aaim = action("pointer", XR_ACTION_TYPE_POSE_INPUT), "/user/hand/right/input/aim/pose");
-    BIND(g_ahaptic = action("rumble", XR_ACTION_TYPE_VIBRATION_OUTPUT), "/user/hand/right/output/haptic");
+    BIND(g_aaim[0] = action("left_pointer", XR_ACTION_TYPE_POSE_INPUT), "/user/hand/left/input/aim/pose");
+    BIND(g_aaim[1] = action("pointer", XR_ACTION_TYPE_POSE_INPUT), "/user/hand/right/input/aim/pose");
+    BIND(g_ahaptic[0] = action("left_rumble", XR_ACTION_TYPE_VIBRATION_OUTPUT), "/user/hand/left/output/haptic");
+    BIND(g_ahaptic[1] = action("rumble", XR_ACTION_TYPE_VIBRATION_OUTPUT), "/user/hand/right/output/haptic");
     BIND(g_ashake = action("shake", XR_ACTION_TYPE_VIBRATION_OUTPUT), "/user/hand/right/output/haptic");
     BIND(g_ashake, "/user/hand/left/output/haptic");
     XrInteractionProfileSuggestedBinding sb = {XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING,
         .interactionProfile = path_of("/interaction_profiles/valve/frame_controller_valve"), .countSuggestedBindings = n, .suggestedBindings = b};
     if (!OK(xrSuggestInteractionProfileBindings(g_inst_xr, &sb))) return 0;
-    g_right = path_of("/user/hand/right");
-    XrActionSpaceCreateInfo pi = {XR_TYPE_ACTION_SPACE_CREATE_INFO, .action = g_aaim, .poseInActionSpace = NOWHERE};
+    XrActionSpaceCreateInfo pi = {XR_TYPE_ACTION_SPACE_CREATE_INFO, .poseInActionSpace = NOWHERE};
+    for (int i = 0; i < 2; ++i) { pi.action = g_aaim[i]; if (!OK(xrCreateActionSpace(g_session, &pi, &g_aim[i]))) return 0; }
     XrSessionActionSetsAttachInfo ai = {XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO, .countActionSets = 1, .actionSets = &g_set};
-    return OK(xrCreateActionSpace(g_session, &pi, &g_aim)) && OK(xrAttachSessionActionSets(g_session, &ai));
+    return OK(xrAttachSessionActionSets(g_session, &ai));
 }
 
 static float flt(XrAction a, int *on)
@@ -641,7 +655,7 @@ static void vibrate(XrAction a, float strength, double seconds)
     XrHapticActionInfo hi = {XR_TYPE_HAPTIC_ACTION_INFO, .action = a};
     xrApplyHapticFeedback(g_session, &hi, (const XrHapticBaseHeader *)&v);
 }
-static void rumble(float strength, double seconds) { vibrate(g_ahaptic, strength, seconds); }
+static void rumble(float strength, double seconds) { vibrate(g_ahaptic[g_hand], strength, seconds); }
 static float g_shake[2];               /* g_lock */
 void xr_shake(float strength, float seconds)
 {
@@ -691,11 +705,34 @@ static void board_place(XrTime t, int kind, int busy)
     g_board.at = (XrPosef){q, add(h.position, turn(q, (XrVector3f){0, 0, -PANEL_FAR}))};
 }
 
-/* where the ray from the controller meets a board that stands there, in metres from its middle */
-static int ray(const XrPosef *board, XrTime t, float *mx, float *my)
+/* SM64_HOST_HAND="5:1,720,500,0 6:1,720,500,1", a test aid: from the 5th second the right hand (0: the left) points at that pixel of the window, from the 6th it
+   pulls the trigger (-1: pushes the stick down) */
+static struct { int on, hand; float x, y, pull; } g_aid;
+static void hand_aid(double now)
+{
+    static const char *at; static double from;
+    if (!at) { at = getenv("SM64_HOST_HAND"); if (!at) at = ""; from = now; }
+    float when; int n = 0, hand; float x, y, pull;
+    if (sscanf(at, " %f:%d,%f,%f,%f%n", &when, &hand, &x, &y, &pull, &n) != 5 || now - from < when) return;
+    at += n; g_aid.on = 1; g_aid.hand = !!hand; g_aid.x = x; g_aid.y = y; g_aid.pull = pull;
+}
+static int hand_at(int hand, XrTime t, XrPosef *p)
+{
+    if (!g_aid.on) return located(g_aim[hand], t, p);
+    XrPosef h;
+    if (hand != g_aid.hand || !located(g_head, t, &h)) return 0;
+    p->position = add(h.position, turn(h.orientation, (XrVector3f){hand ? 0.2f : -0.2f, -0.3f, -0.3f}));
+    const XrVector3f d = sub(on_board((g_aid.x - SCREEN_W / 2.0f) * g_board.m, (SCREEN_H / 2.0f - g_aid.y) * g_board.m, 0).position, p->position);
+    const float yaw = atan2f(-d.x, -d.z), pitch = atan2f(d.y, hypotf(d.x, d.z));
+    p->orientation = (XrQuaternionf){cosf(yaw / 2) * sinf(pitch / 2), sinf(yaw / 2) * cosf(pitch / 2), -sinf(yaw / 2) * sinf(pitch / 2), cosf(yaw / 2) * cosf(pitch / 2)};
+    return 1;
+}
+
+/* where the ray from a controller meets a board that stands there, in metres from its middle */
+static int ray(const XrPosef *board, int hand, XrTime t, float *mx, float *my)
 {
     XrPosef a;
-    if (!located(g_aim, t, &a)) return 0;
+    if (!hand_at(hand, t, &a)) return 0;
     const XrQuaternionf back = inverse(board->orientation);
     const XrVector3f o = turn(back, sub(a.position, board->position)), d = turn(back, turn(a.orientation, (XrVector3f){0, 0, -1}));
     if (d.z > -0.05f || o.z < 0) return 0;
@@ -706,9 +743,9 @@ static int ray(const XrPosef *board, XrTime t, float *mx, float *my)
 }
 
 /* the same in window pixels; 0: beside it */
-static int pointed(XrTime t, int *x, int *y, float *mx, float *my)
+static int pointed(int hand, XrTime t, int *x, int *y, float *mx, float *my)
 {
-    if (!ray(&g_board.at, t, mx, my)) return 0;
+    if (!ray(&g_board.at, hand, t, mx, my)) return 0;
     *x = (int)floorf(*mx / g_board.m + SCREEN_W / 2.0f);
     *y = (int)floorf(SCREEN_H / 2.0f - *my / g_board.m);
     return *x >= 0 && *y >= 0 && *x < SCREEN_W && *y < SCREEN_H;
@@ -717,11 +754,34 @@ static int pointed(XrTime t, int *x, int *y, float *mx, float *my)
 static int g_dot_on, g_dot_keys;
 static XrPosef g_dot_pose;
 
+/* the board on which the beam is seen: from the hand to the dot, turned about itself to face the eyes; its length, or 0 */
+static float beam_at(XrTime t, XrPosef *at)
+{
+    XrPosef hand, h;
+    if (!hand_at(g_hand, t, &hand) || !located(g_head, t, &h)) return 0;
+    const XrVector3f d = sub(g_dot_pose.position, hand.position);
+    const float l = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+    if (l < 0.05f) return 0;
+    const XrVector3f y = {d.x / l, d.y / l, d.z / l}, e = sub(h.position, hand.position);
+    XrVector3f x = {y.y * e.z - y.z * e.y, y.z * e.x - y.x * e.z, y.x * e.y - y.y * e.x};
+    const float n = sqrtf(x.x * x.x + x.y * x.y + x.z * x.z);
+    if (n < 0.01f) return 0;                                /* looked at along itself */
+    x = (XrVector3f){x.x / n, x.y / n, x.z / n};
+    at->orientation = vr_turn_of((const float[3]){x.x, x.y, x.z}, (const float[3]){y.x, y.y, y.z});
+    at->position = add(hand.position, (XrVector3f){d.x / 2, d.y / 2, d.z / 2});
+    return l;
+}
+
 /* THE KEYBOARD: the left hand's grip brings it and takes it away. It stands where it came up, low before the player and tilted towards the eyes. */
 #define KEYS_WIDE 0.8f                                     /* metres */
 static Chain g_keys;
 static GxBuffer g_keys_px[GX_FRAMES];
 static struct { int on, down, shift, fresh; XrPosef at; double again; } g_kb = {.down = -1};
+int xr_menu;                                               /* a menu with things to click is open over the level */
+static int keys_hit(int hand, XrTime t, float *x, float *y)
+{
+    return g_kb.on && ray(&g_kb.at, hand, t, x, y) && fabsf(*x) < KEYS_WIDE / 2 && fabsf(*y) < KEYS_WIDE * KEYS_H / KEYS_W / 2;
+}
 static void keys_show(XrTime t)
 {
     XrPosef h;
@@ -800,7 +860,8 @@ static void input_read(XrTime t)
     XrActiveActionSet as = {g_set, XR_NULL_PATH};
     XrActionsSyncInfo si = {XR_TYPE_ACTIONS_SYNC_INFO, .countActiveActionSets = 1, .activeActionSets = &as};
     const XrResult r = xrSyncActions(g_session, &si);
-    const int live = r == XR_SUCCESS;      /* not focused: nothing is pressed */
+    hand_aid(now_s());
+    const int live = r == XR_SUCCESS || g_aid.on;      /* not focused: nothing is pressed */
     pthread_mutex_lock(&g_lock);
     const float shake[2] = {g_shake[0], g_shake[1]};
     g_shake[0] = 0;
@@ -831,15 +892,32 @@ static void input_read(XrTime t)
         p.lx = (int16_t)(32767 * lx); p.ly = (int16_t)(32767 * ly);
         p.rx = (int16_t)(32767 * rs.x); p.ry = (int16_t)(32767 * rs.y);
     }
+    if (g_aid.on) { *(g_aid.hand ? &p.rt : &p.lt) = g_aid.pull > 0 ? 255 : 0; p.ry = g_aid.pull < 0 ? -32767 : 0; }
     /* the keyboard: while the hand points at it, what would press a button presses a key */
     static int was_left, was_press;
     const int left = live && flt(g_aflt[F_LG], &on) > (was_left ? 0.4f : 0.6f);
     if (left && !was_left) keys_show(t);
     was_left = left;
     float kx = 0, ky = 0;
-    const int keys = live && g_kb.on && ray(&g_kb.at, t, &kx, &ky) && fabsf(kx) < KEYS_WIDE / 2 && fabsf(ky) < KEYS_WIDE * KEYS_H / KEYS_W / 2;
-    const int press = live && (flt(g_aflt[F_RG], &on) > 0.6f || p.rt > 150 || p.buttons & 0x1000);
-    if (keys) { p.rt = 0; p.buttons &= ~0x1000u; }
+    /* a hand points, the other one takes over by pulling its trigger at something. A trigger clicks where there is something to click: on a flat screen,
+       in a menu, on the keyboard. In a level it is the game's */
+    const int menu = !g_board.level || xr_menu;
+    static uint8_t was_pull[2];
+    const uint8_t pull[2] = {p.lt, p.rt};
+    for (int i = 0; i < 2; ++i) {
+        if (i != g_hand && pull[i] > 150 && was_pull[i] <= 150 && !g_pen && (keys_hit(i, t, &kx, &ky) || (menu && pointed(i, t, &x, &y, &mx, &my)))) g_hand = i;
+        was_pull[i] = pull[i];
+    }
+    const int keys = live && keys_hit(g_hand, t, &kx, &ky);
+    const int hit = live && !keys && pointed(g_hand, t, &x, &y, &mx, &my);
+    const float grip = live && g_hand ? flt(g_aflt[F_RG], &on) : 0, pinch = fmaxf(grip, menu ? (float)pull[g_hand] / 255 : 0);
+    const int press = live && (grip > 0.6f || pull[g_hand] > 150 || p.buttons & 0x1000);
+    static int clicks[2];                                   /* a trigger that clicked stays away from the game until it is let go, or closing a menu would also do something there */
+    for (int i = 0; i < 2; ++i) if (pull[i] < 40) clicks[i] = 0;
+    if (keys || (hit && menu)) clicks[g_hand] = 1;
+    if (clicks[0]) p.lt = 0;
+    if (clicks[1]) p.rt = 0;
+    if (keys) p.buttons &= ~0x1000u;
     pthread_mutex_lock(&g_lock);
     if (keys && press && !was_press) keys_down(keys_at((int)((kx / KEYS_WIDE + 0.5f) * KEYS_W), (int)(KEYS_H / 2.0f - ky / KEYS_WIDE * KEYS_W)), now_s());
     if (!press && was_press) keys_up();
@@ -851,8 +929,14 @@ static void input_read(XrTime t)
     static int was_on;
     if (on != was_on) host_log("[xr] controllers %s\n", on ? "there" : "away");
     was_on = on;
-    const int hit = live && !keys && pointed(t, &x, &y, &mx, &my);
-    const float grip = live ? flt(g_aflt[F_RG], &on) : 0;
+    /* the right stick turns the wheel where it points */
+    static double wheel;
+    if (hit && menu && abs(p.ry) > 12000 && now_s() - wheel > 0.35 - 0.25 * abs(p.ry) / 32768) {
+        wheel = now_s();
+        pthread_mutex_lock(&g_lock);
+        event_put(0x20A, (p.ry > 0 ? 120u : (uint32_t)-120) << 16, (uint32_t)(uint16_t)x | (uint32_t)y << 16);
+        pthread_mutex_unlock(&g_lock);
+    }
     pthread_mutex_lock(&g_lock);
     const int was = g_pen;
     if (hit && (x != was_x || y != was_y)) {
@@ -860,13 +944,13 @@ static void input_read(XrTime t)
         was_x = x;
         was_y = y;
     }
-    if (!was && hit && grip > 0.6f) { g_pen = 1; event_put(0x201, 1, (uint32_t)(uint16_t)x | (uint32_t)y << 16); }
-    if (was && grip < 0.4f) { g_pen = 0; event_put(0x202, 0, (uint32_t)(uint16_t)(was_x < 0 ? 0 : was_x) | (uint32_t)(was_y < 0 ? 0 : was_y) << 16); }
+    if (!was && hit && pinch > 0.6f) { g_pen = 1; event_put(0x201, 1, (uint32_t)(uint16_t)x | (uint32_t)y << 16); }
+    if (was && pinch < 0.4f) { g_pen = 0; event_put(0x202, 0, (uint32_t)(uint16_t)(was_x < 0 ? 0 : was_x) | (uint32_t)(was_y < 0 ? 0 : was_y) << 16); }
     const int pressed = g_pen && !was;
     g_pad = p;
     pthread_mutex_unlock(&g_lock);
     if (pressed) rumble(0.3f, 0.02);
-    g_dot_on = hit && (!g_board.level || grip > 0.1f);      /* in a level a hand hangs about: only when it takes hold */
+    g_dot_on = hit && (menu || grip > 0.1f);                /* in a level a hand hangs about: only when it takes hold */
     g_dot_pose = on_board(mx, my, 0.01f);
     if (keys) { g_dot_on = 1; g_dot_pose = (XrPosef){g_kb.at.orientation, add(g_kb.at.position, turn(g_kb.at.orientation, (XrVector3f){kx, ky, 0.005f}))}; }
     g_dot_keys = keys;
@@ -1026,10 +1110,10 @@ static void frame(void)
     board_place(fs.predictedDisplayTime, pic.kind, g_dot_on);
     input_read(fs.predictedDisplayTime);
 
-    const XrCompositionLayerBaseHeader *layer[6];
+    const XrCompositionLayerBaseHeader *layer[7];
     const float m = g_board.m;
     XrCompositionLayerQuad quad[3], dot = {XR_TYPE_COMPOSITION_LAYER_QUAD, .space = g_local, .eyeVisibility = XR_EYE_VISIBILITY_BOTH};
-    XrCompositionLayerQuad keyb = dot;
+    XrCompositionLayerQuad keyb = dot, beam;
     quad[0] = quad[1] = quad[2] = dot;
     XrView view[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
     XrCompositionLayerProjectionView pv[2];
@@ -1074,7 +1158,8 @@ static void frame(void)
             VrEye head = {{0, 0, 0, 1}, {p.x, p.y + g_height, p.z}, 0, 0, 0, 0};
             vr_rig_eye(&head, &rig);
             vr_head(head.pos);
-            lift += ((vr_wish.view == VR_RIDE ? fmaxf(0, pic.ground + EYES_OVER_GROUND - head.pos[1]) : 0) - lift) * 0.08f;
+            const float under = vr_wish.view == VR_RIDE ? pic.ground - head.pos[1] : -1e6f;
+            lift = fmaxf(lift + (fmaxf(0, under + EYES_OVER_GROUND) - lift) * 0.08f, under + EYES_AT_LEAST);
         } else lift = 0;
         if (eyes) {
             for (int i = 0; i < 2 && pic.kind == VR_PLAY; ++i) {
@@ -1136,6 +1221,12 @@ static void frame(void)
             dot.subImage = (XrSwapchainSubImage){g_dot.sc, {{0, 0}, {(int32_t)g_dot.w, (int32_t)g_dot.h}}, 0};
             dot.pose = g_dot_pose;
             dot.size = g_dot_keys ? (XrExtent2Df){0.015f, 0.015f} : (XrExtent2Df){0.05f, 0.05f};
+            beam = dot;
+            if (g_beam.sc && (beam.size.height = beam_at(fs.predictedDisplayTime, &beam.pose)) > 0) {
+                beam.subImage = (XrSwapchainSubImage){g_beam.sc, {{0, 0}, {(int32_t)g_beam.w, (int32_t)g_beam.h}}, 0};
+                beam.size.width = 0.006f;
+                layer[n++] = (const XrCompositionLayerBaseHeader *)&beam;
+            }
             layer[n++] = (const XrCompositionLayerBaseHeader *)&dot;
         }
     }

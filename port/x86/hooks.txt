@@ -20,6 +20,8 @@ data par_serial ?g_par_serial@ntr@@3HA
 # ---- the headset (vr_game.c): the seam of ntr/gx.h and hal/gpu_raster.h, gpu_present.h
 hook gpu_configure _port_gpu_raster_configure
 hook present_enabled _port_gpu_present_enabled
+hook scale _host_setting_render_scale
+hook scale_auto _host_setting_render_scale_auto_pick
 hook present_card _port_gpu_present_card_frame
 hook present_retained _port_gpu_present_retained_frame
 hook present_frame _port_gpu_present_frame
@@ -58,6 +60,7 @@ hook sheet_begin ?hl_begin_surface@@YA?AUOvlSurface@@HABU1@@Z
 hook sheet_end ?hl_end_surface@@YAXABUOvlSurface@@@Z
 hook toast ?toast_draw@@YAXABUOvlSurface@@@Z
 hook menu ?menu_draw@@YAXABUOvlSurface@@@Z
+data pause_on _menu_pause_active
 data menu_on ?menu_on@@3HA
 data online_why _ss_online_why
 data lobby_open _lobby_page_open
@@ -70,6 +73,7 @@ hook gx_retired ?gx_take_retired_textures@ntr@@YAHPAIH@Z
 hook emit_tri_near ?emit_tri_near@?A0xa005fcac@ntr@@YAXABUGxVertex@2@00@Z
 hook smooth_grid ?smooth_emit_grid@?A0xa005fcac@ntr@@YAXPBMHQBUSmoothVertex@2@PBUMat@12@J0@Z
 hook smooth_grid_cpu ?smooth_emit_grid_cpu@?A0xa005fcac@ntr@@YAXPBMHQBUSmoothVertex@2@PBUMat@12@PBUGxTriangle@2@20_N4@Z
+hook smooth_fine ?smooth_tess_factor@ntr@@YAHABUSmoothVertex@1@00ABUSmoothPolicy@1@PAH@Z
 data smooth_defer ?g_grid_defer@?A0xa005fcac@ntr@@3HA
 data smooth_table ?smooth_grid_table@ntr@@YAPBUSmoothGridTable@1@H@Z
 data smooth_index ?smooth_grid_tri_index@ntr@@YAPBGH@Z

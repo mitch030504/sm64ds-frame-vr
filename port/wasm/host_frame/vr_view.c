@@ -68,6 +68,7 @@ void vr_fade(float out[4], float fade, int white, float dark)
     out[3] = (1 - fade) * left;
 }
 
+float vr_ground(float below, float over, float most) { return below > -1e6f || over > most ? below : over; }
 int vr_floor(const float t[3][3], const float up[3], const float eye[3], float *h)
 {
     float e[2][3], d[3], n[3], s[3], q[3];

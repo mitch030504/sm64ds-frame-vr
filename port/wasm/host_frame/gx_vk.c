@@ -693,8 +693,8 @@ int gx_frame_solid(uint32_t frame, uint32_t *i, float out[3][3])
 {
     const uint32_t tris = ld32(frame), count = ld32(frame + 4);
     for (; *i < count; ++*i) {
-        const uint32_t t = tris + *i * TRI, alpha = ld8(t + T_ALPHA);
-        if (ld8(t + T_PLACE) & 3 || ld8(t + T_MODE) == 3 || (alpha && alpha < 31)) continue;
+        const uint32_t t = tris + *i * TRI;
+        if (ld8(t + T_PLACE) & 3 || ld8(t + T_MODE) == 3) continue;         /* the sky, shadows. Water and lava count: nobody wants their eyes in there */
         for (uint32_t k = 0; k < 3; ++k) memcpy(out[k], mem_at(t + VERTEX * k + 28, 12), 12);
         ++*i;
         return 1;

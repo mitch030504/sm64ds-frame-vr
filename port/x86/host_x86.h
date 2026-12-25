@@ -9,6 +9,7 @@ void host_size(u32 *w, u32 *h);
 int host_event(u32 *m, u32 *w, u32 *l);
 u32 host_key(u32 vk);
 void host_stay(int on);                                 /* on: the game goes on while nobody wears the headset */
+void host_menu(int on);                                 /* a menu to click in is open: the headset shows where the hand points */
 void host_show(u32 src, u32 w, u32 h, i32 stride, const i32 dst[4]);
 /* port_host.h's imports, as host_linux/port_sdl.c and host_frame/vr.c have them: addresses in the program's memory */
 typedef struct w2c_port *PortNone;

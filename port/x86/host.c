@@ -74,6 +74,7 @@ int host_open(u32 title, u32 *w, u32 *h)
 void host_size(u32 *w, u32 *h) { w2c_port_window_size(NULL, g_ev + 32, g_ev + 36); *w = L32(g_ev + 32); *h = L32(g_ev + 36); }
 int host_event(u32 *m, u32 *w, u32 *l) { if (!g_open || !w2c_port_poll_event(NULL, g_ev)) return 0; *m = L32(g_ev); *w = L32(g_ev + 4); *l = L32(g_ev + 8); return 1; }
 void host_stay(int on) { xr_stay = on; }
+void host_menu(int on) { if (!on != !xr_menu) host_log("[xr] menu %s\n", on ? "open" : "closed"); xr_menu = on; }
 u32 host_key(u32 vk) { return g_open ? w2c_port_key_state(NULL, vk) : 0; }
 /* rows of 0xXXRRGGBB from src on, stride bytes to the next one, may be negative */
 void host_show(u32 src, u32 w, u32 h, i32 stride, const i32 dst[4])

@@ -105,10 +105,11 @@ void w2c_port_gpu_read(P *p, u32 fb, u32 cover)
         }
 }
 
-/* the highest ground under the head that is not above the game camera, which the game itself keeps over the ground */
+/* The highest ground under the head that is not above the game camera, which the game itself keeps over the ground. Is there none at all, then the head may
+   be in a hill beside the camera: the lowest ground over it. */
 static float ground(u32 frame, const VrScene *v)
 {
-    float r[3][3], head[3], eye[3], best = -1e6f, h;
+    float r[3][3], head[3], eye[3], best = -1e6f, over = 1e6f, h;
     if (v->kind != VR_PLAY) return best;
     pthread_mutex_lock(&g_lock);
     memcpy(head, g_head, sizeof head);
@@ -117,8 +118,10 @@ static float ground(u32 frame, const VrScene *v)
     for (int k = 0; k < 3; ++k) eye[k] = VR_UNITS * (r[0][k] * head[0] + r[2][k] * head[2]);   /* at the camera's height */
     float t[3][3];
     for (uint32_t i = 0; gx_frame_solid(frame, &i, t);)
-        if (vr_floor(t, r[1], eye, &h) && h <= 0.2f * VR_UNITS && h > best) best = h;
-    return best / VR_UNITS;
+        if (!vr_floor(t, r[1], eye, &h)) continue;
+        else if (h > 0.2f * VR_UNITS) over = fminf(over, h);
+        else best = fmaxf(best, h);
+    return vr_ground(best, over, 3 * VR_UNITS) / VR_UNITS;
 }
 void vr_head(const float at[3])
 {

@@ -19,6 +19,7 @@ void xr_overlay_at(const int32_t dst[4]);           /* where in the window it go
 uint32_t host_presented(void);                      /* port_sdl.c: after every picture; the microseconds waited */
 int xr_refresh(int64_t *last, int64_t *period, int *waiting);   /* when it took a picture last (host_clock_ns), how often it does, how many wait; 0: not known yet */
 extern int xr_stay;                                 /* others play along: the game is not to stand still when it can't be seen */
+extern int xr_menu;                                 /* a menu with things to click is open over a level: the trigger clicks */
 void xr_shake(float strength, float seconds);         /* both controllers, 0 to 1; a stronger one that still waits stays */
 int xr_away(void);                                  /* the player can't see the game: headset off, dashboard open */
 

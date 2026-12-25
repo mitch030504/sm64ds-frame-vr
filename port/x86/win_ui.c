@@ -48,6 +48,7 @@ W(PeekMessageA, 5)
 {
     const u32 r = peek(a[0], (int)a[4] & 1);
     if (!r && g_host) host_stay(CALL(c, AT_online_why) || CALL(c, AT_lobby_open));      /* others play along: the game goes on without the headset */
+    if (!r && g_host) host_menu(L32(AT_menu_on) || CALL(c, AT_pause_on) || CALL(c, AT_lobby_open));
     return r;
 }
 /* a key's letter, as Windows makes it of a US keyboard. shortcut: other layouts write the letter that a US one has there */

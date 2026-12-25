@@ -37,8 +37,8 @@ settings stay. In the launcher's settings, "make shortcuts" puts it in the menu 
 <details><summary>Without the AppImage, in a terminal or over SSH</summary>
 
 ```
-curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.2.5.tar.gz | tar xz
-cd sm64ds-frame-vr-0.2.5
+curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.2.6.tar.gz | tar xz
+cd sm64ds-frame-vr-0.2.6
 port/x86/launcher/install.sh ~/Downloads/your-game.nds
 ~/sm64ds-vr/src/port/x86/launcher/add-to-steam.sh
 ```
@@ -55,13 +55,17 @@ To remove it, run `~/sm64ds-vr/src/port/x86/launcher/add-to-menu.sh remove` if y
 
 ## Controls
 
-The buttons are those of a gamepad: left stick walks, right stick turns the camera, A jumps, B attacks.
+**Menus, the launcher and flat screens** are worked by pointing. A beam comes out of your hand; the other hand takes over when you pull its trigger.
+
+**In a level** the buttons are those of a gamepad: left stick walks, right stick turns the camera, A jumps, B attacks. The launcher's Controls page changes them:
+click a button there, point away from the screen and press the new one.
 
 | | |
 |---|---|
-| Right controller | points at screens and menus |
-| Right grip | touches where it points: menus, minigames, the touch screen. On the keyboard the trigger does too |
-| Left grip | shows and hides the keyboard: chat, photo mode, map, save states, party and more |
+| Trigger | clicks where the hand points: the launcher, the pause menu, minigames, the keyboard |
+| Right stick up/down | scrolls where the hand points |
+| Left grip | shows and hides the keyboard: typing in the launcher, chat, photo mode, map, save states, party and more |
+| Right grip | touches the screen in a level, where the trigger belongs to the game |
 | Hold View | looks straight ahead again, at the right height |
 | Hold View + right stick up/down | sets the height |
 
@@ -72,9 +76,14 @@ The bottom row of the keyboard changes how a level looks:
 - **Edges**: clear, or darker while things move fast. Helps if VR makes you ill
 - **World**: how large everything is
 
+The launcher stands on a screen of its own in the headset. For a window as on a PC instead, for example with a real mouse and keyboard, set
+`SM64DS_VR_FLAT=1` in the launch options of the Steam entry: `SM64DS_VR_FLAT=1 %command%`.
+
 ## Known limits
 
 - Not tried yet: voice chat with the headset's own microphone. Signing in was tried with a made-up account server, not with a real Tango account
+- The launcher's **Render scale** counts for the flat 2D parts only, and in VR nothing above 4 is used, because more only costs pictures
+- In very full places the roundest shapes far away are drawn with fewer triangles for a moment, to stay at 120 pictures a second
 - When a level closes, a few pictures are shown twice
 - F6 (**Report** on the keyboard in the headset) saves its report in `~/sm64ds-vr/reports` and does not send it to Tango. Add the file to an
   [issue](https://github.com/mitch030504/sm64ds-frame-vr/issues) here if you like

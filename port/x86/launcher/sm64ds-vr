@@ -12,4 +12,11 @@ if [ ${#new[@]} -gt 0 ]; then
     k=0; for d in "${new[@]}"; do echo "# Getting mod $(basename "$(dirname "$(dirname "$d")")") ready for the headset."; "$src/mod.sh" dll "$kit" "$app" "$d" || echo "[mods] $d: see $root/app/mods" >&2; k=$((k + 1)); echo $((k * 100 / ${#new[@]})); done |
         { [ -n "$DISPLAY" ] && zenity --progress --auto-close --no-cancel --width=420 --title="SM64DS VR" --text="Getting mods ready" 2> /dev/null || cat > /dev/null; }
 fi
-cd "$kit" && exec "$app/walk_window" "$app" "$kit"
+# the launcher's screen gives the headset to the game (screen.sh), and gets it back when this process is gone
+if [ -d "$SM64DS_SCREEN" ]; then
+    echo $$ > "$SM64DS_SCREEN/game"; v=$(cat "$SM64DS_SCREEN/view"); kill "$v" 2> /dev/null
+    for ((i = 0; i < 100; ++i)); do kill -0 "$v" 2> /dev/null || break; sleep 0.05; done
+    export DISPLAY=$SM64DS_DISPLAY WAYLAND_DISPLAY=$SM64DS_WAYLAND; [ -n "$DISPLAY" ] || unset DISPLAY; [ -n "$WAYLAND_DISPLAY" ] || unset WAYLAND_DISPLAY       # the game's window is where Steam looks
+fi
+# what the headset's side says of this session, for when something is wrong with it: last-game.log
+cd "$kit" && exec "$app/walk_window" "$app" "$kit" 2> >(exec tee "$root/last-game.log" >&2)

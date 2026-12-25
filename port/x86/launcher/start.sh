@@ -4,6 +4,7 @@
 umask 077
 src=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd); root=${SM64DS_VR_ROOT:-$(cd "$src/../../.." && pwd)}; kit=$root/kit; here=$src/launcher
 export SM64DS_VR_ROOT=$root PYTHON=${PYTHON:-$root/python/bin/python3} OPENXR_INCLUDE=${OPENXR_INCLUDE:-$src/third_party/openxr}
+[ "$1" = prepare ] || [ -n "$SM64DS_SCREEN" ] || exec "$here/screen.sh" "$0" "$@"                   # the launcher on a screen in the headset
 av="libavformat libavcodec libavutil libswresample"
 sum() { sha256sum "$1" | cut -c1-16; }
 say() { echo "$*"; [ -n "$DISPLAY" ] && zenity --error --width=420 --title="SM64DS VR" --text="$*" 2>/dev/null; }
@@ -21,7 +22,7 @@ ready() {                                                                    # b
           echo "$l" > "$root/launcher.new/of"; } > "$root/launcher.log" 2>&1 || { say "The launcher of this version could not be fitted. See $root/launcher.log"; return 1; }
         rm -rf "$root/launcher"; mv "$root/launcher.new" "$root/launcher"
     fi
-    s=$(cd "$src" && cat x86c.py hooks.txt translate.sh mod.sh build-lib.sh ./*.[ch] ../wasm/host_{common,linux,frame}/* 2> /dev/null | sha256sum | cut -c1-16)
+    s=$(cd "$src" && cat x86c.py hooks.txt translate.sh mod.sh build-lib.sh launcher/screen.c ./*.[ch] ../wasm/host_{common,linux,frame}/* 2> /dev/null | sha256sum | cut -c1-16)
     [ "$(cat "$root/app/of" 2> /dev/null)" = "$s" ] || { rm -rf "$root/app"; mkdir -p "$root/app"; echo "$s" > "$root/app/of"; }           # another version of the translator: all of it anew
     if [ ! -x "$root/app/$g/walk_window" ]; then
         "$src/translate.sh" "$kit" "$root/app/$g" & p=$!
@@ -37,10 +38,11 @@ version() { "$PYTHON" -I -c 'import json, sys; print(json.load(open(sys.argv[1])
 [ "$1" != prepare ] || { ready; exit; }                                       # install.sh: so that the first start needs no wait
 while :; do
     ready || exit 1
+    [ "$SM64DS_SCREEN" != later ] || [ ! -x "$root/app/$(sum "$kit/walk_window.exe")/screen" ] || exec env -u SM64DS_SCREEN "$0" "$@"
     install -m 755 "$here/sm64ds-vr" "$kit/sm64ds-vr"
     "$PYTHON" -I "$here/settings.py" "$kit"                                  # an update brings Tango's launcher_config.json back
     was=$(sum "$kit/SM64DSLauncher.exe")$(sum "$kit/walk_window.exe")
-    DOTNET_ROOT=$root/dotnet DOTNET_STARTUP_HOOKS=$here/hook.dll${DOTNET_STARTUP_HOOKS:+:$DOTNET_STARTUP_HOOKS} DOTNET_CLI_TELEMETRY_OPTOUT=1 SM64DS_KIT=$kit \
+    LD_LIBRARY_PATH=${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$root/launcher DOTNET_ROOT=$root/dotnet DOTNET_STARTUP_HOOKS=$here/hook.dll${DOTNET_STARTUP_HOOKS:+:$DOTNET_STARTUP_HOOKS} DOTNET_CLI_TELEMETRY_OPTOUT=1 SM64DS_KIT=$kit \
         "$root/dotnet/dotnet" "$root/launcher/SM64DSLauncher.Ava.dll" "$@"
     rc=$?; [ "$was" != "$(sum "$kit/SM64DSLauncher.exe")$(sum "$kit/walk_window.exe")" ] || exit $rc       # updated: the same again with the new version
 done
