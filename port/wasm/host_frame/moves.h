@@ -15,6 +15,8 @@ typedef struct {
 extern Moves vr_moves;                                       /* for the pictures composed from now on */
 
 int moves_any(const Moves *m, int between, int fade);
-/* px: w x h, the tick's 2D, 0 where there is none; mask: its brightness mask or NULL, both changed in place; before: the first rows (h / 8) of the tick before, or NULL */
+/* the rows it reads or changes in a picture h high: *y0 and *y1 grow to hold them */
+void moves_rows(const Moves *m, int between, int fade, int h, int *y0, int *y1);
+/* px: w x h, the tick's 2D, 0 where there is none; mask: its brightness mask or NULL, both changed in place, only moves_rows are looked at; before: the first rows (h / 8) of the tick before, or NULL */
 void moves_do(const Moves *m, int between, int fade, uint32_t *px, uint8_t *mask, int w, int h, const uint32_t *before);
 #endif

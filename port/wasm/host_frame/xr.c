@@ -309,14 +309,15 @@ static void frame_send(void)
 }
 
 /* ------------------------------------------------------------------- the module's pictures */
-typedef struct { GxBuffer buf; int w, h, dst[4], state, frame, over; unsigned serial; } Shot;    /* serial: the panel's goes up with this picture (vr.h) */
+typedef struct { GxBuffer buf; int w, h, dst[4], state, frame, over, bands, band[16][2]; unsigned serial; } Shot;   /* serial: the panel's goes up with this picture (vr.h); band: its rows with something in them */
 enum { S_FREE, S_FILL, S_READY, S_GPU };
 static Shot g_shot[2 * (GX_FRAMES + 3) + 6];       /* the panel has one for every picture that waits */
 static Chain g_screen, g_over, g_dot;
 static int g_screen_dst[4], g_over_dst[4];           /* the second under g_lock */
 
-static int shot_put(const uint8_t *row0, int64_t stride, int w, int h, const int *dst, int over, unsigned serial)
+static int shot_put(const uint8_t *row0, int64_t stride, const uint32_t *const *row, int w, int h, const int *dst, unsigned serial)
 {
+    const int over = row != NULL;
     Shot *s = NULL;
     pthread_mutex_lock(&g_lock);
     for (size_t i = 0; i < sizeof g_shot / sizeof *g_shot; ++i)
@@ -330,7 +331,17 @@ static int shot_put(const uint8_t *row0, int64_t stride, int w, int h, const int
         gx_buffer_free(&s->buf);
         gx_buffer(&s->buf, need, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     }
-    for (int y = 0; y < h; ++y) memcpy((uint8_t *)s->buf.at + 4ull * (uint32_t)(y * w), row0 + y * stride, 4u * (uint32_t)w);
+    uint32_t *to = s->buf.at;
+    s->bands = 0;
+    for (int y = 0; y < h; ++y, to += w) {
+        if (!over) { memcpy(to, row0 + y * stride, 4u * (uint32_t)w); continue; }
+        if (!row[y]) continue;
+        int *b = s->bands ? s->band[s->bands - 1] : NULL;
+        if (b && (y - b[1] < 8 || s->bands == 16)) memset(to - (y - b[1]) * w, 0, 4u * (uint32_t)w * (uint32_t)(y - b[1]));
+        else { b = s->band[s->bands++]; b[0] = y; }
+        memcpy(to, row[y], 4u * (uint32_t)w);
+        b[1] = y + 1;
+    }
     s->w = w;
     s->h = h;
     s->over = over;
@@ -341,8 +352,8 @@ static int shot_put(const uint8_t *row0, int64_t stride, int w, int h, const int
     pthread_mutex_unlock(&g_lock);
     return 1;
 }
-void xr_picture(const uint8_t *row0, int64_t stride, int w, int h, const int dst[4]) { shot_put(row0, stride, w, h, dst, 0, 0); }
-int xr_overlay(const uint32_t *px, int w, int h, unsigned serial) { return shot_put((const uint8_t *)px, 4 * (int64_t)w, w, h, NULL, 1, serial); }
+void xr_picture(const uint8_t *row0, int64_t stride, int w, int h, const int dst[4]) { shot_put(row0, stride, NULL, w, h, dst, 0); }
+int xr_overlay(const uint32_t *const *row, int w, int h, unsigned serial) { return shot_put(NULL, 0, row, w, h, NULL, serial); }
 void xr_overlay_at(const int32_t dst[4])
 {
     pthread_mutex_lock(&g_lock);
@@ -355,6 +366,21 @@ static void copy_to(VkCommandBuffer cb, VkBuffer from, VkImage to, uint32_t w, u
     VkBufferImageCopy c = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {w, h, 1}};
     gx_barrier(cb, to, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     vkCmdCopyBufferToImage(cb, from, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+    gx_barrier(cb, to, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+}
+
+static void bands_to(VkCommandBuffer cb, const Shot *s, VkImage to)
+{
+    static const VkClearColorValue none;
+    const VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkBufferImageCopy c[16];
+    for (int i = 0; i < s->bands; ++i)
+        c[i] = (VkBufferImageCopy){.bufferOffset = 4ull * (uint32_t)s->w * (uint32_t)s->band[i][0], .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .imageOffset = {0, s->band[i][0], 0}, .imageExtent = {(uint32_t)s->w, (uint32_t)(s->band[i][1] - s->band[i][0]), 1}};
+    gx_barrier(cb, to, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vkCmdClearColorImage(cb, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &none, 1, &all);
+    gx_barrier(cb, to, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    if (s->bands) vkCmdCopyBufferToImage(cb, s->buf.buf, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, (uint32_t)s->bands, c);
     gx_barrier(cb, to, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 }
 
@@ -384,7 +410,8 @@ static void shot_take(VkCommandBuffer cb, Chain *c, int over, unsigned serial, i
     if (!over) memcpy(g_screen_dst, s->dst, sizeof g_screen_dst);
     const VkImage to = chain_take(c);
     if (!to) return;
-    copy_to(cb, s->buf.buf, to, c->w, c->h);
+    if (over) bands_to(cb, s, to);
+    else copy_to(cb, s->buf.buf, to, c->w, c->h);
     *took = 1;
 }
 

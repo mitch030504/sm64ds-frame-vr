@@ -153,9 +153,14 @@ u32 w2c_port_vr_scene(P *p, u32 frame, u32 at)
     return 1;
 }
 
-static const uint32_t *g_test_over;
+static uint32_t *g_test_over;
 /* The 2D of a tick's picture, and of one between two ticks if it has one of its own. It goes to the headset when its picture is put up. */
-typedef struct { uint32_t *px; int have, w, h, fade, left; unsigned id; } Over;
+typedef struct {
+    uint32_t *px;
+    const uint32_t *row[4096];           /* its rows, NULL: nothing there; what doesn't move between ticks are the tick's own (base: its id) */
+    int have, w, h, fade, left, y0, y1;  /* y0 to y1: where something moves or the program writes itself */
+    unsigned id, base;
+} Over;
 static Over g_over[2], *g_goes[3];       /* g_goes: with gpu_compose's targets */
 static unsigned g_overs;
 static uint32_t faded(uint32_t c, int fade, int white)
@@ -211,6 +216,14 @@ static void text(int which, uint32_t *px, int w, int h)
         }
 }
 
+static void text_rows(int which, int h, int *y0, int *y1)
+{
+    const int *r = g_text[which].rect, a = r[1] > 0 ? r[1] : 0, b = r[3] < h ? r[3] : h;
+    if (!g_text[which].at || a >= b) return;
+    if (a < *y0) *y0 = a;
+    if (b > *y1) *y1 = b;
+}
+
 /* the first rows of the last two ticks, for a meter that comes back over the edge (moves.h) */
 static const uint32_t *before(const uint32_t *from, int stride, int w, int h, int between)
 {
@@ -238,20 +251,20 @@ static int over(Over *o, u32 fb, int stride, int w, int h, int fade, int white, 
     if (!px) host_fatal("out of memory");
     const uint32_t *from = (const uint32_t *)(const void *)mem_at(fb, 4), *top = before(from, stride, w, h, between);
     const uint8_t *mask = g_mask.at && fade ? mem_at(g_mask.at, 1) : NULL;
-    int mstride = g_mask.stride;
+    int mstride = g_mask.stride, m0 = h, m1 = 0;            /* m0 to m1: the rows that are in `moved` */
+    static uint32_t *moved;                                 /* the pixels, and the mask after them */
     if (moves_any(&vr_moves, between, fade)) {
-        static uint32_t *moved;                 /* the pixels, and the mask after them */
         static int room;
         if (room < w * h) { free(moved); moved = malloc(5u * (size_t)w * (size_t)h); room = w * h; }
         if (!moved) host_fatal("out of memory");
         uint8_t *m = (uint8_t *)(moved + w * h);
-        for (int y = 0; y < h; ++y) {
+        if (mask) m0 = 0, m1 = h;
+        else moves_rows(&vr_moves, between, fade, h, &m0, &m1);
+        for (int y = m0; y < m1; ++y) {
             memcpy(moved + y * w, from + y * stride, 4u * (size_t)w);
             if (mask) memcpy(m + y * w, mask + y * mstride, (size_t)w);
         }
         moves_do(&vr_moves, between, fade, moved, mask ? m : NULL, w, h, top);
-        from = moved;
-        stride = w;
         if (mask) { mask = m; mstride = w; }
     }
     int part = 0;
@@ -260,10 +273,24 @@ static int over(Over *o, u32 fb, int stride, int w, int h, int fade, int white, 
         part = part * 64 > w * h / 50;
     }
     const uint32_t a = (uint32_t)(fade * 255 >> 12), dim = a << 24 | (white ? a * 0x010101u : 0);
-    for (int y = 0; y < h; ++y, from += stride) {
+    int y0 = m0, y1 = m1;
+    text_rows(0, h, &y0, &y1);
+    text_rows(1, h, &y0, &y1);
+    const Over *t = &g_over[0];
+    o->y0 = y0; o->y1 = y1;
+    o->base = 0;
+    if (between && !fade && t->id && t->fade == white << 16 && t->w == w && t->h == h) {      /* the rest is as it was at the tick */
+        y0 = t->y0 < y0 ? t->y0 : y0; y1 = t->y1 > y1 ? t->y1 : y1;
+        memcpy(o->row, t->row, sizeof *t->row * (size_t)h);
+        o->base = t->id;
+    } else y0 = 0, y1 = h;
+    for (int y = y0; y < y1; ++y) {
         const uint8_t *m = mask ? mask + y * mstride : NULL;
-        for (int x = 0; x < w; ++x)
-            px[y * w + x] = from[x] >> 24 == 0xFF ? fade && (!m || m[x] & 4) ? faded(from[x], fade, white) : from[x] : part && m[x] & g_mask.code ? dim : 0;
+        const uint32_t *f = y >= m0 && y < m1 ? moved + y * w : from + y * stride;
+        uint32_t *to = px + y * w, any = 0;
+        if (!fade) for (int x = 0; x < w; ++x) any |= to[x] = f[x] >> 24 == 0xFF ? f[x] : 0;
+        else for (int x = 0; x < w; ++x) any |= to[x] = f[x] >> 24 == 0xFF ? !m || m[x] & 4 ? faded(f[x], fade, white) : f[x] : part && m[x] & g_mask.code ? dim : 0;
+        o->row[y] = any || (y >= o->y0 && y < o->y1) ? to : NULL;
     }
     text(0, px, w, h);
     text(1, px, w, h);
@@ -351,8 +378,15 @@ static u32 show(int i, const Over *o, const int32_t dst[4])
 {
     if (i < 0) return (u32)-1;
     static unsigned serial, sent;
-    if (!xr_on()) g_test_over = o->px;
-    else if (o->id != sent && xr_overlay(o->px, o->w, o->h, serial + 1)) sent = o->id;
+    if (o->base && o->base != g_over[0].id) ;         /* its tick is gone */
+    else if (!xr_on()) {
+        static int have;
+        if (have < o->w * o->h) { free(g_test_over); g_test_over = malloc(4u * (size_t)o->w * (size_t)o->h); have = o->w * o->h; }
+        for (int y = 0; g_test_over && y < o->h; ++y) {
+            if (o->row[y]) memcpy(g_test_over + y * o->w, o->row[y], 4u * (size_t)o->w);
+            else memset(g_test_over + y * o->w, 0, 4u * (size_t)o->w);
+        }
+    } else if (o->id != sent && xr_overlay(o->row, o->w, o->h, serial + 1)) sent = o->id;
     const uint64_t t0 = host_clock_ns(0);
     pthread_mutex_lock(&g_lock);
     while (xr_on() && g_nrow == ROW && host_clock_ns(0) - t0 < 50000000ull) {      /* full: until the next refresh takes one */

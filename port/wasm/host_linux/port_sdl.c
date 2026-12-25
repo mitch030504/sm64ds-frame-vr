@@ -4,6 +4,10 @@
  * texture. Events go back to the module in Win32 terms (WM_*, VK_*). The first game
  * controller is the pad, in XInput's layout (analog sticks, +y up). Sound is SDL's
  * queue: the module writes 16-bit PCM and asks how much has played. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <pthread.h>
 #include <SDL2/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +36,9 @@ static SDL_Texture *g_tex;
 static int g_tw, g_th;
 static int g_vsync;
 static SDL_GameController *g_pad[2];
+/* The translated game reads the pads on a thread of its own, and SDL's list of them is not made for two at once: around every use of g_pad
+   and that list. Recursive: events look at the devices too. */
+static pthread_mutex_t g_pads = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 static SDL_JoystickID g_pad_id[2] = {-1, -1};
 static SDL_Texture *g_tex2;             /* player 2's picture */
 static int g_tw2, g_th2, g_dst2[4];
@@ -458,9 +465,8 @@ static void pad_open(int index)
     }
 }
 
-u32 w2c_port_poll_event(P *p, u32 ev)
+static u32 poll_event(u32 ev)
 {
-    (void)p;
     if (!g_sdl_up || !mem_ok(ev, 12)) return 0;
     if (g_coop == 2) {
         uint32_t m, w, l;
@@ -578,6 +584,15 @@ u32 w2c_port_poll_event(P *p, u32 ev)
     return 0;
 }
 
+u32 w2c_port_poll_event(P *p, u32 ev)
+{
+    (void)p;
+    pthread_mutex_lock(&g_pads);
+    const u32 any = poll_event(ev);
+    pthread_mutex_unlock(&g_pads);
+    return any;
+}
+
 /* ----------------------------------------------------------------- controller */
 static void pad_now(int k, CoopPad *out)
 {
@@ -630,7 +645,9 @@ static void devices(void)
         for (int s = 0; s < SDL_NUM_SCANCODES; ++s) vk_table[s] = vk_of((SDL_Scancode)s);
         made = 1;
     }
+    pthread_mutex_lock(&g_pads);
     for (int k = 0; k < 2; ++k) pad_now(k, &pad[k]);
+    pthread_mutex_unlock(&g_pads);
     int n = 0;
     const Uint8 *ks = g_sdl_up ? SDL_GetKeyboardState(&n) : NULL;
     for (int s = 0; s < n && s < SDL_NUM_SCANCODES; ++s)

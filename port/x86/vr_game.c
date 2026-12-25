@@ -663,7 +663,9 @@ void HOOK_tick_picture(Cpu *c)
     const double len = (double)L64(AT_tick_len) / 1e7, spent = (double)(i64)(win_now() - L64(AT_tick_t0)) / 1e7;
     int n = (int)(len * 1e9 / (double)period + 0.5);
     double cost; memcpy(&cost, AT(AT_tick_cost), 8);
-    if (n < 2 || n > 8 || spent + 1.2e-3 * cost * (n - 1) > len) return;       /* no room: the program's own way */
+    /* The pictures in the row are shown meanwhile: half of that time may be used too. The next tick then starts later and waits less. */
+    const double slack = (double)waiting * (double)period / 2e9;
+    if (n < 2 || n > 8 || spent + 1.2e-3 * cost * (n - 1) > len + slack) return;   /* no room: the program's own way */
     static int full; full = waiting > 1 ? full + 1 : 0;
     if (full > 60) { full = 0; --n; }                                         /* two seconds with more in the row than it needs: one less, so what is seen is newer */
     for (int k = 1; k < n; ++k) {

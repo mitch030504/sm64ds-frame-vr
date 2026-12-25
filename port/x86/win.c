@@ -210,18 +210,31 @@ int win_readable(u32 at, u32 n)
 }
 W(IsBadReadPtr, 2) { return a[1] && !win_readable(a[0], a[1]); }
 W(ReadProcessMemory, 5) { if (!win_readable(a[1], a[3])) return win_error(299); memcpy(AT(a[2]), AT(a[1]), a[3]); if (a[4]) S32(a[4], a[3]); return 1; }
-/* which pages were written to since the last look: such pages are read-only until somebody does (on_fault) */
+/* Which pages were written to since the last look: such pages are read-only until somebody does (on_fault). Threads without the turn write too,
+   so a page and its mark change together, under a lock a signal may take: whoever has it touches none of the program's memory. */
+static int g_watch_lock;
+static void watch_lock(void) { while (__atomic_exchange_n(&g_watch_lock, 1, __ATOMIC_ACQUIRE)) sched_yield(); }
+static void watch_unlock(void) { __atomic_store_n(&g_watch_lock, 0, __ATOMIC_RELEASE); }
+static void watch_again(u32 p, u32 n) { watch_lock(); mprotect(AT(p << 12), (size_t)n << 12, PROT_READ); memset(g_watch + p, 1, n); watch_unlock(); }
+static int watch_fault(u32 p)                    /* 1: it may write now */
+{
+    watch_lock();
+    const int ok = g_state[p] == USED && g_watch[p] && linux_prot(g_prot[p]) & PROT_WRITE;      /* 2: another thread was first */
+    if (ok && g_watch[p] == 1) { g_watch[p] = 2; mprotect(AT(p << 12), 4096, PROT_READ | PROT_WRITE); }
+    watch_unlock();
+    return ok;
+}
 W(GetWriteWatch, 6)
 {
     const u32 p = a[1] >> 12, n = (a[2] + 4095) >> 12, room = L32(a[4]); u32 k = 0;
-    for (u32 q = p; q < p + n && k < room; ++q) if (g_watch[q] == 2) { S32(a[3] + 4 * k++, q << 12); if (a[0] & 1) { g_watch[q] = 1; mprotect(AT(q << 12), 4096, PROT_READ); } }
+    for (u32 q = p; q < p + n && k < room; ++q) if (g_watch[q] == 2) { if (a[0] & 1) watch_again(q, 1); S32(a[3] + 4 * k++, q << 12); }
     S32(a[4], k); if (a[5]) S32(a[5], 4096);
     return 0;
 }
 W(ResetWriteWatch, 2)
 {
     const u32 p = a[0] >> 12, n = (a[1] + 4095) >> 12;
-    for (u32 q = p; q < p + n; ) { u32 e = q; while (e < p + n && g_watch[e] == 2) g_watch[e++] = 1; if (e > q) mprotect(AT(q << 12), (size_t)(e - q) << 12, PROT_READ); q = e + 1; }
+    for (u32 q = p; q < p + n; ) { u32 e = q; while (e < p + n && g_watch[e] == 2) ++e; if (e > q) watch_again(q, e - q); q = e + 1; }
     return 0;
 }
 /* The heap: pieces of set sizes, four to each doubling, kept in lists when given back; large ones straight from VirtualAlloc.
@@ -592,7 +605,7 @@ static void on_fault(int s, siginfo_t *i, void *u)
     const u64 at = (u64)(uintptr_t)i->si_addr - X86_AT;
     if (s == SIGSEGV && at < 1ull << 32) {
         const u32 p = (u32)(at >> 12);
-        if (g_state[p] == USED && g_watch[p] == 1) { g_watch[p] = 2; mprotect(AT(p << 12), 4096, PROT_READ | PROT_WRITE); return; }
+        if (watch_fault(p)) return;
         if (me) {
             Cpu *c = me->now;
             static _Thread_local int deep;
@@ -680,6 +693,35 @@ void win_imports(u32 base)                                    /* the addresses o
             S32(i, win_function(name));
         }
 }
+#ifdef NET_TEST
+/* three threads write to the same watched pages at once while a fourth looks and resets: nobody is stopped and no write goes unseen */
+enum { WT_PAGES = 64, WT_ROUNDS = 3000 };
+static u32 wt_at; static int wt_end; static u32 wt_seen[WT_PAGES][3];
+static void *wt_write(void *x)
+{
+    const int k = (int)(long)x;
+    for (u32 r = 1; r <= WT_ROUNDS; ++r) for (u32 q = 0; q < WT_PAGES; ++q) __atomic_store_n((u32 *)AT(wt_at + (q << 12) + 64u * (u32)k), r, __ATOMIC_SEQ_CST);
+    __atomic_add_fetch(&wt_end, 1, __ATOMIC_SEQ_CST);
+    return NULL;
+}
+static void wt_look(Cpu *c, u32 list)
+{
+    S32(list + 4096, WT_PAGES); const u32 a[6] = {1, wt_at, WT_PAGES << 12, list, list + 4096, 0};
+    w_GetWriteWatch(c, a);
+    for (u32 n = L32(list + 4096), i = 0; i < n; ++i) { const u32 q = (L32(list + 4 * i) - wt_at) >> 12; for (int k = 0; k < 3; ++k) wt_seen[q][k] = __atomic_load_n((u32 *)AT(wt_at + (q << 12) + 64u * (u32)k), __ATOMIC_SEQ_CST); }
+}
+static void watch_test(Cpu *c)
+{
+    const u32 v[4] = {0, WT_PAGES << 12, 0x203000, 4}, l[4] = {0, 8192, 0x3000, 4}; wt_at = w_VirtualAlloc(c, v); const u32 list = w_VirtualAlloc(c, l);
+    pthread_t t[3]; for (long k = 0; k < 3; ++k) pthread_create(&t[k], NULL, wt_write, (void *)k);
+    while (__atomic_load_n(&wt_end, __ATOMIC_SEQ_CST) < 3) wt_look(c, list);
+    for (int k = 0; k < 3; ++k) pthread_join(t[k], NULL);
+    wt_look(c, list);
+    int lost = 0; for (int q = 0; q < WT_PAGES; ++q) for (int k = 0; k < 3; ++k) lost += wt_seen[q][k] != WT_ROUNDS;
+    fprintf(stderr, "watched pages: %s, %d writes unseen\n", lost ? "WRONG" : "ok", lost);
+    if (lost) done(1);
+}
+#endif
 static void *run(void *p)
 {
     (void)p; signal_stack();
@@ -692,6 +734,7 @@ static void *run(void *p)
     me = thread_new(stack > 0x800000u ? stack : 0x800000u); me->main = 1; me->handle = object(H_THREAD); ++OB(me->handle)->refs;
     x86_guard(x86_base);
 #ifdef NET_TEST                              /* X=-DNET_TEST build-lib.sh DIR; then as always: win_net.c checks itself and stops */
+    watch_test(me->now);
     u32 net_test(Cpu *); done(net_test(me->now));
 #endif
     callbacks(me->now, 1);

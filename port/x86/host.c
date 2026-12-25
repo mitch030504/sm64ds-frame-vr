@@ -84,15 +84,17 @@ void host_show(u32 src, u32 w, u32 h, i32 stride, const i32 dst[4])
 
 /* ---------------------------------------------------------------- xinput1_4 */
 static int pad_there(u32 at) { return w2c_port_pad_read(NULL, 0, at) != 0; }
-W(XInputGetState, 2)                       /* w2c_port_pad_read's answer: there, buttons, triggers, sticks */
+static u32 pad_state(u32 to)               /* w2c_port_pad_read's answer: there, buttons, triggers, sticks */
 {
     static u8 was[20]; static u32 n;
-    if (!g_open || a[0] || !pad_there(g_ev + 40)) return 1167;
+    if (!pad_there(g_ev + 40)) return 1167;
     if (memcmp(AT(g_ev + 40), was, 20)) { memcpy(was, AT(g_ev + 40), 20); ++n; }
-    S32(a[1], n); S16(a[1] + 4, L32(g_ev + 44)); S16(a[1] + 6, L16(g_ev + 48)); S64(a[1] + 8, L64(g_ev + 52));
+    S32(to, n); S16(to + 4, L32(g_ev + 44)); S16(to + 6, L16(g_ev + 48)); S64(to + 8, L64(g_ev + 52));
     return 0;
 }
-W(XInputGetCapabilities, 3) { if (!g_open || a[0] || !pad_there(g_ev + 40)) return 1167; memset(AT(a[2]), 0, 20); S8(a[2], 1); S8(a[2] + 1, 1); S16(a[2] + 4, 0xF3FF); memset(AT(a[2] + 6), 0xFF, 14); return 0; }
+static pthread_mutex_t g_pad_lock = PTHREAD_MUTEX_INITIALIZER;     /* asked by more than one of the program's threads */
+W(XInputGetState, 2) { if (!g_open || a[0]) return 1167; pthread_mutex_lock(&g_pad_lock); const u32 r = pad_state(a[1]); pthread_mutex_unlock(&g_pad_lock); return r; }
+W(XInputGetCapabilities, 3) { if (!g_open || a[0]) return 1167; pthread_mutex_lock(&g_pad_lock); const int there = pad_there(g_ev + 40); pthread_mutex_unlock(&g_pad_lock); if (!there) return 1167; memset(AT(a[2]), 0, 20); S8(a[2], 1); S8(a[2] + 1, 1); S16(a[2] + 4, 0xF3FF); memset(AT(a[2] + 6), 0xFF, 14); return 0; }
 W(XInputSetState, 2) { return a[0] ? 1167 : 0; }       /* shortcut: no rumble yet, xr.c's rumble() can do it */
 W(XInputGetBatteryInformation, 3) { return 1167; }
 

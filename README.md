@@ -29,8 +29,8 @@ This is not a project of Tango's or Nintendo's. Please report problems with the 
 On the headset, in a terminal (desktop mode, or over SSH):
 
 ```
-curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.2.0.tar.gz | tar xz
-cd sm64ds-frame-vr-0.2.0
+curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.2.1.tar.gz | tar xz
+cd sm64ds-frame-vr-0.2.1
 port/x86/launcher/install.sh ~/Downloads/your-game.nds
 ~/sm64ds-vr/src/port/x86/launcher/add-to-steam.sh
 ```

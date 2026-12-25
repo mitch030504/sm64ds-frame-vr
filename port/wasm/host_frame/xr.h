@@ -14,7 +14,7 @@ void xr_stop(void);
 void xr_window(int *w, int *h);                     /* the floating screen, in the module's window pixels */
 /* The newest picture, shown until the next one: 0xXXRRGGBB rows, stride in bytes, in dst (x, y, w, h) of the window. */
 void xr_picture(const uint8_t *row0, int64_t stride, int w, int h, const int dst[4]);
-int xr_overlay(const uint32_t *px, int w, int h, unsigned serial);  /* the 2D over a level's picture: 0xFFRRGGBB, 0 where there is none. Goes up with the picture of that number; 0: not taken */
+int xr_overlay(const uint32_t *const *row, int w, int h, unsigned serial);  /* the 2D over a level's picture, its rows or NULL: 0xFFRRGGBB, 0 where there is none. Goes up with the picture of that number; 0: not taken */
 void xr_overlay_at(const int32_t dst[4]);           /* where in the window it goes */
 uint32_t host_presented(void);                      /* port_sdl.c: after every picture; the microseconds waited */
 int xr_refresh(int64_t *last, int64_t *period, int *waiting);   /* when it took a picture last (host_clock_ns), how often it does, how many wait; 0: not known yet */
