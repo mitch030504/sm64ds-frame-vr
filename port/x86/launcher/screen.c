@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <X11/XKBlib.h>
 #include <X11/keysym.h>
 #include <X11/extensions/XShm.h>
 #include <X11/extensions/XTest.h>
@@ -50,6 +51,50 @@ static KeySym key_of(uint32_t vk)
     return 0;
 }
 
+/* A real keyboard and mouse: Steam gives them to a window on its own display (SM64DS_DISPLAY), so there is one, and what comes in there goes on to ours.
+   Only that way round: nothing is ever sent to Steam's display, where it could end up in any program. */
+static Display *g_real; static int g_real_w, g_real_h, g_mouse_x = -1, g_mouse_y;
+static void real_open(int w, int h)
+{
+    const char *at = getenv("SM64DS_DISPLAY");
+    if (!at || !*at || !(g_real = XOpenDisplay(at))) return;
+    const Window win = XCreateSimpleWindow(g_real, DefaultRootWindow(g_real), 0, 0, (unsigned)w, (unsigned)h, 0, 0, 0);
+    g_real_w = w; g_real_h = h;
+    XStoreName(g_real, win, "Super Mario 64 DS VR");
+    Atom close = XInternAtom(g_real, "WM_DELETE_WINDOW", 0);
+    XSetWMProtocols(g_real, win, &close, 1);
+    XkbSetDetectableAutoRepeat(g_real, 1, NULL);
+    XSelectInput(g_real, win, KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask | StructureNotifyMask);
+    XMapWindow(g_real, win); XFlush(g_real);
+}
+static int real_events(Display *d, int w, int h)            /* 1: the mouse moved */
+{
+    static uint8_t down[256];
+    int moved = 0;
+    while (g_real && XPending(g_real)) {
+        XEvent e; XNextEvent(g_real, &e);
+        if (e.type == ConfigureNotify && e.xconfigure.width > 0 && e.xconfigure.height > 0) { g_real_w = e.xconfigure.width; g_real_h = e.xconfigure.height; }
+        if (e.type == ClientMessage) g_end = 1;
+        if (e.type == KeyPress || e.type == KeyRelease) {   /* shortcut: letters that a US keyboard lacks are not passed on; copy the keyboard map over if someone misses them */
+            const KeyCode k = XKeysymToKeycode(d, XLookupKeysym(&e.xkey, 0));
+            const uint8_t on = e.type == KeyPress;
+            if (k && down[k] != on) { down[k] = on; XTestFakeKeyEvent(d, k, on, 0); }                        /* our server repeats by itself */
+        }
+        if (e.type == MotionNotify || e.type == ButtonPress || e.type == ButtonRelease) {
+            const int x = e.type == MotionNotify ? e.xmotion.x : e.xbutton.x, y = e.type == MotionNotify ? e.xmotion.y : e.xbutton.y;
+            g_mouse_x = x * w / g_real_w; g_mouse_y = y * h / g_real_h; moved = 1;
+            XTestFakeMotionEvent(d, -1, g_mouse_x, g_mouse_y, 0);
+            if (e.type != MotionNotify && e.xbutton.button <= 7) XTestFakeButtonEvent(d, e.xbutton.button, e.type == ButtonPress, 0);
+        }
+    }
+    return moved;
+}
+static void arrow(uint32_t *px, int pitch, int w, int h)    /* the picture of a screen comes without its mouse */
+{
+    for (int y = 0; g_mouse_x >= 0 && y < 30; ++y) for (int x = 0; x <= y * 2 / 3; ++x)
+        if (g_mouse_x + x < w && g_mouse_y + y < h && g_mouse_y + y >= 0) px[(g_mouse_y + y) * pitch + g_mouse_x + x] = x < 2 || x > y * 2 / 3 - 2 || y > 27 ? 0xFF000000u : 0xFFFFFFFFu;
+}
+
 int main(int argc, char **argv)
 {
     signal(SIGTERM, end); signal(SIGINT, end);
@@ -67,6 +112,7 @@ int main(int argc, char **argv)
     si.shmaddr = im->data = shmat(si.shmid, NULL, 0);
     XShmAttach(d, &si); XSync(d, 0); shmctl(si.shmid, IPC_RMID, NULL);
     if (!xr_start()) return 3;
+    real_open(w, h);
     puts("ready"); fflush(stdout);                                          /* screen.sh waits for it */
     const Atom hide = XInternAtom(d, "WM_CHANGE_STATE", 0), back = XInternAtom(d, "_NET_ACTIVE_WINDOW", 0);
     XSelectInput(d, root, SubstructureNotifyMask);
@@ -81,16 +127,19 @@ int main(int argc, char **argv)
                 XSendEvent(d, root, 0, SubstructureNotifyMask | SubstructureRedirectMask, &e);
             }
         }
+        if (real_events(d, w, h)) fresh = 1;
         if (fresh) {
             XDamageSubtract(d, all, None, None);
             const int got = XShmGetImage(d, root, im, 0, 0, AllPlanes);
             uint32_t *px = (uint32_t *)(void *)im->data;
             for (int i = 0; got && i < im->bytes_per_line / 4 * h; ++i) px[i] |= 0xFF000000u;      /* X leaves it 0, and the headset would show nothing */
+            if (got) arrow(px, im->bytes_per_line / 4, w, h);
             if (got) xr_picture((const uint8_t *)im->data, im->bytes_per_line, w, h, dst);
             fresh = 0;
         }
         for (uint32_t m, a, l; xr_event(&m, &a, &l);) {
             if (m == 0x10) { g_end = 1; break; }                             /* the headset wants us gone */
+            if (m >= 0x200 && m <= 0x202) { if (g_mouse_x >= 0) fresh = 1; g_mouse_x = -1; }                    /* a hand points: no arrow */
             if (m >= 0x200 && m <= 0x202) XTestFakeMotionEvent(d, -1, (int)(l & 0xFFFF), (int)(l >> 16), 0);
             if (m == 0x201 || m == 0x202) XTestFakeButtonEvent(d, 1, m == 0x201, 0);
             if (m == 0x20A) { const unsigned b = (int32_t)a > 0 ? 4 : 5; XTestFakeButtonEvent(d, b, 1, 0); XTestFakeButtonEvent(d, b, 0, 0); }

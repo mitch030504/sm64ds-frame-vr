@@ -11,7 +11,7 @@ trap 'kill $view 2> /dev/null; wait $view; kill $main $wm $x 2> /dev/null; rm -r
 Xvfb -displayfd 3 -screen 0 1440x1080x24 -nolisten tcp -noreset 3> "$dir/display" 2> /dev/null & x=$!
 for ((i = 0; i < 100; ++i)); do [ -s "$dir/display" ] && break; sleep 0.05; done
 to=:$(cat "$dir/display")
-show() { : > "$dir/ready"; DISPLAY=$to "$(bin)" "$dir/pad" > "$dir/ready" 2> "$root/last-screen.log" & view=$!; echo $view > "$dir/view"; }
+show() { : > "$dir/ready"; SM64DS_DISPLAY="$DISPLAY" DISPLAY=$to "$(bin)" "$dir/pad" > "$dir/ready" 2> "$root/last-screen.log" & view=$!; echo $view > "$dir/view"; }
 show; while [ ! -s "$dir/ready" ] && kill -0 $view 2> /dev/null; do sleep 0.05; done
 if [ ! -s "$dir/ready" ]; then kill $x; rm -rf "$dir"; trap - EXIT; exec env SM64DS_SCREEN=none "$@"; fi          # no headset
 DISPLAY=$to openbox --config-file "$here/screen.xml" 2> /dev/null & wm=$!

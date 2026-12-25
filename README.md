@@ -37,8 +37,8 @@ settings stay. In the launcher's settings, "make shortcuts" puts it in the menu 
 <details><summary>Without the AppImage, in a terminal or over SSH</summary>
 
 ```
-curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.2.7.tar.gz | tar xz
-cd sm64ds-frame-vr-0.2.7
+curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.2.8.tar.gz | tar xz
+cd sm64ds-frame-vr-0.2.8
 port/x86/launcher/install.sh ~/Downloads/your-game.nds
 ~/sm64ds-vr/src/port/x86/launcher/add-to-steam.sh
 ```
@@ -76,8 +76,8 @@ The bottom row of the keyboard changes how a level looks:
 - **Edges**: clear, or darker while things move fast. Helps if VR makes you ill
 - **World**: how large everything is
 
-The launcher stands on a screen of its own in the headset. For a window as on a PC instead, for example with a real mouse and keyboard, set
-`SM64DS_VR_FLAT=1` in the launch options of the Steam entry: `SM64DS_VR_FLAT=1 %command%`.
+The launcher stands on a screen of its own in the headset. A real keyboard and mouse work there too. For a window as on a PC instead, set the launch options
+of the Steam entry to `SM64DS_VR_FLAT=1 %command%`.
 
 ## Known limits
 
