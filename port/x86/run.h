@@ -14,7 +14,7 @@ const Entry *x86_find(const Entry *t, u32 n, u32 to); const Entry *x86_entry_of(
 void mods_init(const char *app, const char *kit);
 u32 mod_load(Cpu *c, const char *name); u32 mod_find(const char *name); u32 mod_function(u32 base, u32 name); u32 mod_base(u32 a);
 const char *mod_path(u32 base); const char *mod_name(u32 a);
-void (*mod_entry(u32 to))(Cpu *);
+const Entry *mod_entry(u32 to);
 void x86_code_changed(u32 at, u32 n);                    /* the program wrote there, or may have */
 int win_image(u32 at, u32 size); void win_imports(u32 base);
 u32 x86_call(Cpu *c, u32 f, int n, const u32 *a);

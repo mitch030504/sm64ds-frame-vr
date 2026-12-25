@@ -11,7 +11,9 @@
 #include <stdlib.h>
 #include <strings.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include "run.h"
@@ -163,8 +165,29 @@ W(DuplicateHandle, 7)
     S32(a[3], a[1]); if (a[1] < 0xFFFFFFF0u && !(a[6] & 1)) win_dup(a[1]);
     return 1;
 }
+/* \\.\pipe\discord-ipc-N, for "what I'm playing" on one's profile: on Linux a socket in the user's own folder, for a Flatpak or a Snap further in.
+   Tests (X86_NET_TO) never reach the real one, only one in the folder X86_DISCORD. */
+static int discord(const char *pipe)
+{
+    static const char *const in[] = {"", "app/com.discordapp.Discord/", ".flatpak/com.discordapp.Discord/xdg-run/", "app/dev.vencord.Vesktop/", ".flatpak/dev.vencord.Vesktop/xdg-run/", "snap.discord/"};
+    const char *at = getenv("X86_DISCORD"); if (!at) at = getenv("X86_NET_TO") ? NULL : getenv("XDG_RUNTIME_DIR");
+    for (size_t k = 0; at && !strchr(pipe, '/') && k < sizeof in / sizeof *in; ++k) {
+        struct sockaddr_un to = {.sun_family = AF_UNIX};
+        if (snprintf(to.sun_path, sizeof to.sun_path, "%s/%s%s", at, in[k], pipe) >= (int)sizeof to.sun_path) continue;
+        const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd >= 0 && !connect(fd, (struct sockaddr *)&to, sizeof to)) return fd;
+        if (fd >= 0) close(fd);
+    }
+    return -1;
+}
 static u32 create(const char *name, u32 access, u32 how, u32 attr)
 {
+    if (!strncasecmp(name, "\\\\.\\pipe\\", 9)) {
+        const int fd = !strncasecmp(name + 9, "discord-ipc-", 12) ? discord(name + 9) : -1;
+        if (fd < 0) { win_error(2); return ~0u; }
+        const u32 h = file_new(F_FILE, fd); if (h == ~0u) close(fd);
+        return h;
+    }
     char p[4096]; struct stat st;
     if (!strcasecmp(name, "NUL")) strcpy(p, "/dev/null");
     else if (!strcasecmp(name, "CONOUT$") || !strcasecmp(name, "CONIN$")) { win_error(2); return ~0u; }

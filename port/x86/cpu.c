@@ -22,16 +22,17 @@ const Entry *x86_find(const Entry *t, u32 n, u32 to)
     return lo < n && t[lo].at == to ? &t[lo] : NULL;
 }
 const Entry *x86_entry_of(u32 to) { return x86_find(x86_table, x86_count, to); }
-static struct { u32 at; void (*f)(Cpu *); } seen[4096];            /* one thread at a time runs here (win.c), so no lock */
-void x86_forget(void) { memset(seen, 0, sizeof seen); }
+static const Entry *seen[4096];                 /* HOOK_parallel_rows's helpers look here too, without the turn: an address and its function are one pointer */
+void x86_forget(void) { for (u32 k = 0; k < 4096; ++k) __atomic_store_n(&seen[k], NULL, __ATOMIC_RELEASE); }
 
 void icall(Cpu *c, u32 to)
 {
     const u32 h = (to ^ to >> 12) & 4095;
-    if (seen[h].at == to && to) { seen[h].f(c); return; }
+    const Entry *e = __atomic_load_n(&seen[h], __ATOMIC_ACQUIRE);
+    if (e && e->at == to) { e->f(c); return; }
     if (to >= WIN_AT) { win_call(c, to); return; }
-    const Entry *const e = x86_entry_of(to);
-    if (e) { seen[h].at = to; seen[h].f = e->f; e->f(c); return; }
+    e = x86_entry_of(to);
+    if (e) { __atomic_store_n(&seen[h], e, __ATOMIC_RELEASE); e->f(c); return; }
     /* the one piece of code the port makes for itself (port/hal/pmf_tc.cpp): push ecx; call f; pop ecx; ret */
     if (to && L8(to) == 0x51 && L8(to + 1) == 0xE8 && L16(to + 6) == 0xC359) {
         c->esp -= 4; S32(c->esp, c->ecx);
@@ -40,8 +41,8 @@ void icall(Cpu *c, u32 to)
         c->ecx = L32(c->esp); c->esp += 8;
         return;
     }
-    void (*const f)(Cpu *) = mod_entry(to);
-    if (f) { seen[h].at = to; seen[h].f = f; f(c); return; }
+    e = mod_entry(to);
+    if (e) { __atomic_store_n(&seen[h], e, __ATOMIC_RELEASE); e->f(c); return; }
     trap(c, to);
 }
 

@@ -35,6 +35,7 @@ u32 win_function(const char *name)
 }
 static u32 missing(Cpu *c, const u32 *a) { (void)a; trap(c, 0); }
 static int win_loose(void);
+static int win_main(void);
 void win_call(Cpu *c, u32 to)
 {
     const u32 k = (to - WIN_AT) / 16;
@@ -50,31 +51,39 @@ void win_call(Cpu *c, u32 to)
     c->esp = esp + 4 + (g_fn[k].args > 0 ? 4u * (u32)g_fn[k].args : 0);
 }
 
-/* ---------------------------------------------------------------- one at a time, in the order they came */
+/* ---------------------------------------------------------------- one at a time: the main thread, which makes the pictures, before the others, and those in
+   the order they came. It lets one of them in when that has waited for 2 ms: sharper pictures being made in the background don't slow the game. */
 volatile int x86_want;
 static pthread_mutex_t g_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_c;
 static u32 g_next, g_now;
+static int g_held, g_first, g_let, g_main_has;     /* the turn is taken; the main thread wants it; the next one goes before the main thread; it has the turn */
 static struct timespec in(u64 ns) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); ns += (u64)t.tv_nsec; t.tv_sec += (time_t)(ns / 1000000000u); t.tv_nsec = (long)(ns % 1000000000u); return t; }
 void win_enter(void)
 {
+    const int first = win_main();
     pthread_mutex_lock(&g_m);
-    const u32 mine = g_next++;
-    while (mine != g_now) {
-        const struct timespec t = in(200000);
+    const u32 mine = first ? 0 : g_next++;
+    if (first) g_first = 1;
+    while (g_held || (first ? g_let : mine != g_now || (g_first && !g_let))) {
+        const struct timespec t = in(first || !g_main_has ? 200000 : 2000000);
         if (pthread_cond_timedwait(&g_c, &g_m, &t) == ETIMEDOUT) x86_want = 1;       /* the one that runs lets go at its next loop */
     }
+    if (first) g_first = 0; else { ++g_now; g_let = 0; }
+    g_held = 1; g_main_has = first;
     x86_want = 0;
     pthread_mutex_unlock(&g_m);
 }
-void win_leave(void)
+static void leave(int let)
 {
     pthread_mutex_lock(&g_m);
-    ++g_now;
-    if (g_next != g_now) pthread_cond_broadcast(&g_c);
+    g_held = 0;
+    g_let = let && g_next != g_now;
+    if (g_next != g_now || g_first) pthread_cond_broadcast(&g_c);
     pthread_mutex_unlock(&g_m);
 }
-void yield(Cpu *c) { (void)c; if (win_loose()) return; const int e = errno; win_leave(); sched_yield(); win_enter(); errno = e; }
+void win_leave(void) { leave(0); }
+void yield(Cpu *c) { (void)c; if (win_loose()) return; const int e = errno; leave(win_main()); sched_yield(); win_enter(); errno = e; }
 
 /* anything a thread can wait for counts this up when it changes */
 static u32 g_change;
@@ -301,6 +310,7 @@ W(LocalFree, 1) { heap_put(a[0]); return 0; }
 /* ---------------------------------------------------------------- threads */
 struct Thread { Cpu cpu, *now; u32 teb, id, start, arg, handle, slots[128], fls[128]; int main, loose; pthread_t p; };
 static _Thread_local Thread *me;
+static int win_main(void) { return me && me->main; }
 static int win_loose(void) { return me && me->loose; }
 Cpu *win_cpu(void) { return me ? me->now : NULL; }
 u32 win_error(u32 e) { if (me) S32(me->teb + 0x34, e); return 0; }
@@ -721,6 +731,27 @@ static void watch_test(Cpu *c)
     fprintf(stderr, "watched pages: %s, %d writes unseen\n", lost ? "WRONG" : "ok", lost);
     if (lost) done(1);
 }
+/* four threads call functions by their addresses at once ("return N" ones, whose answer is known): each gets the one it asked for */
+static u32 ct_at[256], ct_n; static int ct_bad;
+static void *call_many(void *x)
+{
+    Cpu *c = x; u32 r = (u32)(uintptr_t)x >> 4 | 1;
+    for (int i = 0; i < 4000000; ++i) {
+        r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+        const u32 f = ct_at[r % ct_n];
+        if (x86_call(c, f, 0, NULL) != L32(f + 1)) __atomic_add_fetch(&ct_bad, 1, __ATOMIC_SEQ_CST);
+        if (!(i & 0xFFFF)) x86_forget();
+    }
+    return NULL;
+}
+static void call_test(void)
+{
+    for (u32 k = 0; k < x86_count && ct_n < 256; ++k) if (L8(x86_table[k].at) == 0xB8 && L8(x86_table[k].at + 5) == 0xC3) ct_at[ct_n++] = x86_table[k].at;
+    pthread_t t[4]; for (int k = 0; k < 4; ++k) { Thread *n = thread_new(0); pthread_create(&t[k], NULL, call_many, &n->cpu); }
+    for (int k = 0; k < 4; ++k) pthread_join(t[k], NULL);
+    fprintf(stderr, "calls by address: %s, %d of 16 million wrong, %u functions\n", ct_bad || ct_n < 16 ? "WRONG" : "ok", ct_bad, ct_n);
+    if (ct_bad || ct_n < 16) done(1);
+}
 #endif
 static void *run(void *p)
 {
@@ -734,7 +765,7 @@ static void *run(void *p)
     me = thread_new(stack > 0x800000u ? stack : 0x800000u); me->main = 1; me->handle = object(H_THREAD); ++OB(me->handle)->refs;
     x86_guard(x86_base);
 #ifdef NET_TEST                              /* X=-DNET_TEST build-lib.sh DIR; then as always: win_net.c checks itself and stops */
-    watch_test(me->now);
+    watch_test(me->now); call_test();
     u32 net_test(Cpu *); done(net_test(me->now));
 #endif
     callbacks(me->now, 1);

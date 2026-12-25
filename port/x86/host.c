@@ -53,6 +53,7 @@ void host_start(void)
     setenv("SM64DS_PAD_BACKEND", "xinput", 0);        /* the SDL inside the program wants a real Windows */
     setenv("SM64DS_IP_MT", "0", 0);                   /* the pictures between two ticks come through vr_game.c's hooks */
     setenv("SM64DS_PRESENTER", "0", 0);
+    setenv("SM64DS_WIPE_EDGE", "0", 0);               /* 70 ms for a finer edge of a wipe's sheet, which two eyes never get to see (HOOK_wipe_render) */
     char root[4200]; snprintf(root, sizeof root, "Z:%s", win_dir); setenv("SM64DS_ASSET_ROOT", root, 0);
     if (access("settings.json", F_OK)) {              /* the first start; from then on the settings page has the word. The pointer is the stylus and stays free */
         FILE *f = fopen("settings.json", "w");
@@ -95,7 +96,7 @@ static u32 pad_state(u32 to)               /* w2c_port_pad_read's answer: there,
 static pthread_mutex_t g_pad_lock = PTHREAD_MUTEX_INITIALIZER;     /* asked by more than one of the program's threads */
 W(XInputGetState, 2) { if (!g_open || a[0]) return 1167; pthread_mutex_lock(&g_pad_lock); const u32 r = pad_state(a[1]); pthread_mutex_unlock(&g_pad_lock); return r; }
 W(XInputGetCapabilities, 3) { if (!g_open || a[0]) return 1167; pthread_mutex_lock(&g_pad_lock); const int there = pad_there(g_ev + 40); pthread_mutex_unlock(&g_pad_lock); if (!there) return 1167; memset(AT(a[2]), 0, 20); S8(a[2], 1); S8(a[2] + 1, 1); S16(a[2] + 4, 0xF3FF); memset(AT(a[2] + 6), 0xFF, 14); return 0; }
-W(XInputSetState, 2) { return a[0] ? 1167 : 0; }       /* shortcut: no rumble yet, xr.c's rumble() can do it */
+W(XInputSetState, 2) { return a[0] ? 1167 : 0; }       /* the game never shakes a gamepad; the shaking comes from what happens in it (vr_game.c) */
 W(XInputGetBatteryInformation, 3) { return 1167; }
 
 /* ---------------------------------------------------------------- winmm: sound */

@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "bleed.h"
 #include "gx_vk.h"
 #include "host.h"
 
@@ -64,6 +65,7 @@ _Static_assert(sizeof(Frame) == 29 * 4, "update Frame from port_host.h");
 typedef struct {
     uint32_t id, w, h;
     int refs;                      /* the table's own and one for each scene */
+    struct Up *up;                 /* what it was sent to the chip with */
     GxImage img;
     VkDescriptorPool pool;
     VkDescriptorSet set[2][16];    /* flat, VR; by wrap bits */
@@ -222,6 +224,9 @@ void gx_vk_submit(VkCommandBuffer cb, VkSemaphore wait, VkSemaphore signal, VkFe
 }
 
 /* the game thread's own work, waited for */
+typedef struct Up Up;
+static void up_send(void);
+static void up_wait(Up *u);
 static void now_begin(void)
 {
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
@@ -272,7 +277,7 @@ int gx_vk_open(const GxMaker *m)
     if (m->instance(&ii, &g_vk.inst) != VK_SUCCESS || m->pick(g_vk.inst, &g_vk.phys) != VK_SUCCESS) return 0;
     float one = 1;
     VkDeviceQueueCreateInfo q = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueCount = 1, .pQueuePriorities = &one};
-    VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .dynamicRendering = 1, .synchronization2 = 1};
+    VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .dynamicRendering = 1, .shaderDemoteToHelperInvocation = 1, .synchronization2 = 1};
     VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &f13, .multiview = 1};
     VkPhysicalDeviceFeatures f = {.samplerAnisotropy = 1};
     static const char *const density = VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME;
@@ -330,6 +335,7 @@ static void vk_start(void)
     g_full = gx_shader(full_vert, sizeof full_vert);
     static const uint32_t white = 0xFFFFFFFFu;
     g_white = tex_make(0, &white, 1, 1);
+    up_send();
     host_log("[vk] %s draws the 3D picture\n", pr.deviceName);
 }
 
@@ -399,6 +405,7 @@ static uint32_t tex_slot(uint32_t id)
 static void tex_drop(Tex *t)
 {
     if (--t->refs) return;
+    up_wait(t->up);
     vkDestroyDescriptorPool(g_vk.dev, t->pool, NULL);
     gx_image_free(&t->img);
     free(t);
@@ -429,42 +436,67 @@ static void tex_forget_all(void)
     g_ntex = 0;
 }
 
-/* A see-through texel's colour is never shown, but a filter mixes it in: give it that of its neighbours. */
-static void bleed(uint32_t *px, uint32_t w, uint32_t h)
+/* New textures go to the chip together, without a wait: what draws with them is sent to the same queue later. A level's new ones were 50 ms of waits. */
+struct Up { VkCommandBuffer cb; VkFence fence; GxBuffer *from; uint32_t n, room; int sent; };
+static Up g_up[4], *g_up_open;
+static void up_done(Up *u)                       /* waits, if need be */
 {
-    uint8_t *known = malloc((size_t)w * h);
-    int left = 0;
-    for (uint32_t i = 0; i < w * h; ++i) left |= !(known[i] = px[i] >> 24 != 0);
-    for (int round = 0; left && round < 4; ++round) {
-        left = 0;
-        for (uint32_t y = 0; y < h; ++y)
-            for (uint32_t x = 0; x < w; ++x) {
-                uint32_t sum[3] = {0}, n = 0, at = y * w + x;
-                if (known[at]) continue;
-                for (int k = 0; k < 8; ++k) {
-                    static const int dx[8] = {-1, 1, 0, 0, -1, 1, -1, 1}, dy[8] = {0, 0, -1, 1, -1, -1, 1, 1};
-                    uint32_t q = ((y + (uint32_t)dy[k] + h) % h) * w + (x + (uint32_t)dx[k] + w) % w;
-                    if (known[q] != 1) continue;
-                    for (int c = 0; c < 3; ++c) sum[c] += px[q] >> (8 * c) & 255;
-                    ++n;
-                }
-                if (!n) { left = 1; continue; }
-                px[at] = sum[0] / n | sum[1] / n << 8 | sum[2] / n << 16;
-                known[at] = 2;     /* counts from the next round on */
-            }
-        for (uint32_t i = 0; i < w * h; ++i) known[i] = known[i] != 0;
+    if (!u->sent) return;
+    VK(vkWaitForFences(g_vk.dev, 1, &u->fence, VK_TRUE, 5000000000ull));
+    for (uint32_t i = 0; i < u->n; ++i) gx_buffer_free(&u->from[i]);
+    u->n = 0;
+    u->sent = 0;
+}
+static Up *up_begin(void)
+{
+    static uint32_t next;
+    if (g_up_open) return g_up_open;
+    Up *u = &g_up[next++ % (sizeof g_up / sizeof *g_up)];
+    if (!u->cb) {
+        VkCommandBufferAllocateInfo ca = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = g_pool, .commandBufferCount = 1};
+        VK(vkAllocateCommandBuffers(g_vk.dev, &ca, &u->cb));
+        VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        VK(vkCreateFence(g_vk.dev, &fi, NULL, &u->fence));
     }
-    free(known);
+    up_done(u);
+    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    VK(vkResetCommandBuffer(u->cb, 0));
+    VK(vkBeginCommandBuffer(u->cb, &bi));
+    return g_up_open = u;
+}
+static void up_send(void)
+{
+    Up *u = g_up_open;
+    if (!u) return;
+    VK(vkEndCommandBuffer(u->cb));
+    VK(vkResetFences(g_vk.dev, 1, &u->fence));
+    gx_vk_submit(u->cb, VK_NULL_HANDLE, VK_NULL_HANDLE, u->fence);
+    u->sent = 1;
+    g_up_open = NULL;
+}
+static void up_wait(Up *u) { if (u == g_up_open) up_send(); up_done(u); }        /* before one of its textures may go */
+static void up_tidy(void)
+{
+    for (size_t i = 0; i < sizeof g_up / sizeof *g_up; ++i) if (g_up[i].sent && vkGetFenceStatus(g_vk.dev, g_up[i].fence) == VK_SUCCESS) up_done(&g_up[i]);
+}
+static GxBuffer *up_from(Up *u, VkDeviceSize size)
+{
+    if (u->n == u->room) { u->room = u->room ? 2 * u->room : 32; u->from = realloc(u->from, u->room * sizeof *u->from); if (!u->from) host_fatal("out of memory"); }
+    GxBuffer *b = &u->from[u->n++];
+    *b = (GxBuffer){0};
+    gx_buffer(b, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    return b;
 }
 
 static Tex *tex_make(uint32_t id, const uint32_t *px, uint32_t w, uint32_t h)
 {
     Tex *t = calloc(1, sizeof *t);
-    GxBuffer up;
     uint32_t mips = 1;
     while ((w | h) >> mips) ++mips;
     t->id = id; t->w = w; t->h = h; t->refs = 1;
-    gx_buffer(&up, 4ull * w * h, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    Up *u = t->up = up_begin();
+    const VkCommandBuffer cb = u->cb;
+    const GxBuffer up = *up_from(u, 4ull * w * h);
     uint32_t *mine = malloc(4ull * w * h);
     memcpy(mine, px, 4ull * w * h);
     bleed(mine, w, h);
@@ -472,21 +504,18 @@ static Tex *tex_make(uint32_t id, const uint32_t *px, uint32_t w, uint32_t h)
     free(mine);
     gx_image(&t->img, w, h, mips, 1, VK_FORMAT_B8G8R8A8_UNORM, VK_SAMPLE_COUNT_1_BIT,
              VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
-    now_begin();
-    gx_barrier(g_cb, t->img.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    gx_barrier(cb, t->img.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkBufferImageCopy c = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {w, h, 1}};
-    vkCmdCopyBufferToImage(g_cb, up.buf, t->img.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+    vkCmdCopyBufferToImage(cb, up.buf, t->img.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
     for (uint32_t m = 1; m < mips; ++m) {
-        barrier_mips(g_cb, t->img.img, VK_IMAGE_ASPECT_COLOR_BIT, m - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        barrier_mips(cb, t->img.img, VK_IMAGE_ASPECT_COLOR_BIT, m - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 #define SIDE(s, k) ((int32_t)((s) >> (k) ? (s) >> (k) : 1))
         VkImageBlit b = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m - 1, 0, 1}, .srcOffsets = {{0}, {SIDE(w, m - 1), SIDE(h, m - 1), 1}},
                          .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1}, .dstOffsets = {{0}, {SIDE(w, m), SIDE(h, m), 1}}};
-        vkCmdBlitImage(g_cb, t->img.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, t->img.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+        vkCmdBlitImage(cb, t->img.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, t->img.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
     }
-    if (mips > 1) barrier_mips(g_cb, t->img.img, VK_IMAGE_ASPECT_COLOR_BIT, 0, mips - 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    barrier_mips(g_cb, t->img.img, VK_IMAGE_ASPECT_COLOR_BIT, mips - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    now_end();
-    gx_buffer_free(&up);
+    if (mips > 1) barrier_mips(cb, t->img.img, VK_IMAGE_ASPECT_COLOR_BIT, 0, mips - 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    barrier_mips(cb, t->img.img, VK_IMAGE_ASPECT_COLOR_BIT, mips - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
     VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 32};
     VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 32, .poolSizeCount = 1, .pPoolSizes = &ps};
@@ -673,7 +702,15 @@ int gx_frame_solid(uint32_t frame, uint32_t *i, float out[3][3])
     return 0;
 }
 
+static int scene_load(GxScene *s, uint32_t at, int vr);
 int gx_scene_load(GxScene *s, uint32_t at, int vr)
+{
+    const int ok = scene_load(s, at, vr);
+    up_send();
+    up_tidy();
+    return ok;
+}
+static int scene_load(GxScene *s, uint32_t at, int vr)
 {
     Frame f;
     if (!mem_ok(at, sizeof f)) return 0;

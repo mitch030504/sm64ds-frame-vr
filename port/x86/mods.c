@@ -100,7 +100,7 @@ u32 mod_function(u32 base, u32 name)                          /* GetProcAddress:
 #define NOP 0xD503201Fu
 typedef void Fn(Cpu *);
 static u32 *g_room; static u32 g_room_n;
-static struct { u32 at; Fn *f; } g_made[256]; static int g_mades;                 /* code outside the program and its mods: what jumps back to a function's rest */
+static Entry g_made[256]; static int g_mades;                 /* code outside the program and its mods: what jumps back to a function's rest */
 static struct { u32 at; u8 kind; } g_done[256]; static int g_dones;               /* functions that are not as they were. 1: a jump at the start, 2: made anew */
 
 static int write_code(u32 *at, const u32 v[4])
@@ -162,11 +162,11 @@ static int make(u32 s, u32 e, u32 at)
     return ok;
 }
 /* a function at an address where the program has none: in a mod, or a few bytes a mod wrote somewhere */
-Fn *mod_entry(u32 to)
+const Entry *mod_entry(u32 to)
 {
     const struct Mod *m = mod_at(to);
-    if (m) { const Entry *e = x86_find(m->m->table, m->m->count, to); return e ? e->f : NULL; }
-    for (int k = 0; k < g_mades; ++k) if (g_made[k].at == to) return g_made[k].f;
+    if (m) return x86_find(m->m->table, m->m->count, to);
+    for (int k = 0; k < g_mades; ++k) if (g_made[k].at == to) return &g_made[k];
     if (!to || !win_readable(to, 64) || (to >= x86_base && to < x86_base + x86_size)) return NULL;
     /* the usual kind: the first bytes of a function, which a jump stands on now, and a jump to the rest. That is the function as it was. */
     for (u32 k = 5; k < 32; ++k) {
@@ -176,7 +176,7 @@ Fn *mod_entry(u32 to)
         if (i < k || g_mades == (int)(sizeof g_made / sizeof *g_made)) continue;
         g_made[g_mades].at = to; g_made[g_mades].f = (Fn *)(uintptr_t)(body(s) + 4);
         if (win_verbose) fprintf(stderr, "[mods] %08x is %s without the jump\n", to, x86_name(s));
-        return g_made[g_mades++].f;
+        return &g_made[g_mades++];
     }
     fprintf(stderr, "[mods] code at %08x, made by a mod\n", to);
     return make(0, 0, to) ? mod_entry(to) : NULL;

@@ -17,7 +17,7 @@ This is not a project of Tango's or Nintendo's. Please report problems with the 
 
 - Every level in 3D around you, cutscenes on a big screen with depth, menus and minigames on a screen in front of you
 - Everything the PC version has: its launcher with settings and mods, co-op, VS and Adventure Online together with PC players, voice and text chat,
-  photo mode, save states, HD textures
+  photo mode, save states, speedrun timer, HD textures, and what you are playing on your Discord profile (off in the launcher: Discord Rich Presence)
 - 120 pictures a second
 - Uses the headset's eye tracking: the picture is sharpest where you look, sharper than the display itself can show, and less sharp towards the edges.
   In busy places the edges get coarser instead of the picture stuttering. The headset does this itself; the game never gets to see where you look
@@ -29,8 +29,8 @@ This is not a project of Tango's or Nintendo's. Please report problems with the 
 On the headset, in a terminal (desktop mode, or over SSH):
 
 ```
-curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.2.1.tar.gz | tar xz
-cd sm64ds-frame-vr-0.2.1
+curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.2.2.tar.gz | tar xz
+cd sm64ds-frame-vr-0.2.2
 port/x86/launcher/install.sh ~/Downloads/your-game.nds
 ~/sm64ds-vr/src/port/x86/launcher/add-to-steam.sh
 ```
@@ -66,6 +66,8 @@ The bottom row of the keyboard changes how a level looks:
 
 ## Known limits
 
+- Not tried yet: voice chat with the headset's own microphone, and signing in to a Tango account
+- While a level loads or closes, a few pictures are shown twice
 - From the launcher, the Windows shortcut, the file association and the F6 key do nothing here
 - Mods that are Windows programs are translated too. The six tried so far load and run; one made for another version of the game does not, just as on Windows
 
@@ -80,7 +82,7 @@ launcher. It starts from the finished PC release instead.
 `port/wasm/host_frame/` draw that scene for both eyes with Vulkan and OpenXR. `port/x86/launcher/` runs Tango's launcher, a .NET program, on ARM Linux.
 
 Tests: `port/x86/difftest.py` compares the translation with the original machine code in an emulator. `port/wasm/host_frame/vr_test.c`,
-`keys.c` and `port/x86/clip.c` have small tests of their own; the first line of each says how to run them.
+`bleed.h`, `keys.c` and `port/x86/clip.c` have small tests of their own; the first line of each says how to run them.
 
 ## Credits and licence
 
