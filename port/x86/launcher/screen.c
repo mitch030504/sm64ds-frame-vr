@@ -34,6 +34,7 @@ uint32_t aid_present(const uint32_t *px, int w, int h, int pitch) { (void)px; (v
 
 static volatile sig_atomic_t g_end;
 static void end(int s) { (void)s; g_end = 1; }
+static int gone(Display *d) { (void)d; xr_stop(); _exit(0); }              /* the X server went first: Xlib would call exit() under the thread that draws */
 
 /* a Windows key number (keys.c) as one of X */
 static KeySym key_of(uint32_t vk)
@@ -56,6 +57,7 @@ int main(int argc, char **argv)
     const int pads = open(argc > 1 ? argv[1] : "/dev/null", O_WRONLY | O_CREAT | O_TRUNC, 0600);       /* the controllers, for the page where buttons are chosen */
     int w, h, base, error;
     if (!d) { fprintf(stderr, "[screen] no display\n"); return 1; }
+    XSetIOErrorHandler(gone);
     xr_window(&w, &h);
     if (!XShmQueryExtension(d) || !XDamageQueryExtension(d, &base, &error) || DisplayWidth(d, DefaultScreen(d)) != w || DisplayHeight(d, DefaultScreen(d)) != h) { fprintf(stderr, "[screen] not our X server\n"); return 1; }
     const Window root = DefaultRootWindow(d);

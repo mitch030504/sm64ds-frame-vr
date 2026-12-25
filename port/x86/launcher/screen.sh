@@ -7,7 +7,7 @@ bin() { ls -t "$root"/app/*/screen 2> /dev/null | head -1; }
 [ "$SM64DS_VR_FLAT" != 1 ] && type -P Xvfb openbox > /dev/null || exec env SM64DS_SCREEN=none "$@"
 export XR_RUNTIME_JSON=${XR_RUNTIME_JSON:-/opt/steamvr/steamxr_linuxarm64.json}
 dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/var/tmp}/sm64ds-vr.XXXXXX") || exit 1
-trap 'kill $view $main $wm $x 2> /dev/null; rm -rf "$dir"' EXIT; trap 'exit 143' TERM INT HUP
+trap 'kill $view 2> /dev/null; wait $view; kill $main $wm $x 2> /dev/null; rm -rf "$dir"' EXIT; trap 'exit 143' TERM INT HUP
 Xvfb -displayfd 3 -screen 0 1440x1080x24 -nolisten tcp -noreset 3> "$dir/display" 2> /dev/null & x=$!
 for ((i = 0; i < 100; ++i)); do [ -s "$dir/display" ] && break; sleep 0.05; done
 to=:$(cat "$dir/display")
