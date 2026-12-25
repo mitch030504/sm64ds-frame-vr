@@ -939,7 +939,7 @@ int xr_refresh(int64_t *last, int64_t *period, int *waiting)
 }
 
 /* one line every ten seconds: how the refreshes went */
-static unsigned g_again, g_missed_pic;   /* the same picture as at the refresh before, pictures of the game never shown */
+static unsigned g_again, g_missed_pic;   /* the same picture as at the refresh before (not while all is black), pictures of the game never shown */
 static void report(XrTime shown, XrDuration period, double work)
 {
     static XrTime last;
@@ -1013,13 +1013,13 @@ static void frame(void)
     vr_take(&pic, count, count > GX_FRAMES ? count - GX_FRAMES : 0);
     centre_keep(fs.predictedDisplayTime, pic.kind, t0);
     static unsigned was_serial;
-    if (pic.kind == VR_PLAY && was_serial) { if (pic.serial == was_serial) ++g_again; else g_missed_pic += pic.serial - was_serial - 1; }
+    if (pic.kind == VR_PLAY && was_serial) { if (pic.serial == was_serial) g_again += t0 > g_veil; else g_missed_pic += pic.serial - was_serial - 1; }
     was_serial = pic.kind == VR_PLAY ? pic.serial : 0;
     static int was_kind;
     if (pic.kind != was_kind) {
         host_log("[xr] now %s\n", pic.kind == VR_PLAY ? "in the level" : pic.kind == VR_CUTSCENE ? "a cutscene" : "a flat screen");
         was_kind = pic.kind;
-        g_veil = t0;
+        g_veil = t0 + (pic.kind == VR_PLAY ? 0.2 : 0);           /* a level's first pictures come unevenly: black until those are over */
     }
     board_place(fs.predictedDisplayTime, pic.kind, g_dot_on);
     input_read(fs.predictedDisplayTime);
@@ -1054,7 +1054,7 @@ static void frame(void)
         uint32_t nv = 2;
         int eyes = OK(xrLocateViews(g_session, &li, &vs, 2, &nv, view));
         /* from one kind of picture to another through black */
-        const float veil = fmaxf(0, 1 - (float)(t0 - g_veil) / 0.25f);
+        const float veil = fminf(1, fmaxf(0, 1 - (float)(t0 - g_veil) / 0.25f));
         vr_fade(clip + 32, pic.fade, pic.white, 1 - (1 - pic.dark) * (1 - veil));
         if (pic.kind == VR_CUTSCENE) {
             const float ipd = hypotf(hypotf(view[1].pose.position.x - view[0].pose.position.x, view[1].pose.position.y - view[0].pose.position.y), view[1].pose.position.z - view[0].pose.position.z);

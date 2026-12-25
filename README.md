@@ -29,8 +29,8 @@ This is not a project of Tango's or Nintendo's. Please report problems with the 
 On the headset, in a terminal (desktop mode, or over SSH):
 
 ```
-curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.2.2.tar.gz | tar xz
-cd sm64ds-frame-vr-0.2.2
+curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.2.3.tar.gz | tar xz
+cd sm64ds-frame-vr-0.2.3
 port/x86/launcher/install.sh ~/Downloads/your-game.nds
 ~/sm64ds-vr/src/port/x86/launcher/add-to-steam.sh
 ```
@@ -38,12 +38,15 @@ port/x86/launcher/install.sh ~/Downloads/your-game.nds
 It takes about five minutes and 1 GB in `~/sm64ds-vr`. Then start **SM64DS_PORT_VR** in Steam. `add-to-steam.sh` needs developer mode; without it, add
 `~/sm64ds-vr/start.sh` to Steam yourself as a non-Steam game.
 
+For desktop mode, `~/sm64ds-vr/src/port/x86/launcher/add-to-menu.sh` puts the launcher in the menu and lets it open mods (`.tang` files), as the PC version's
+shortcut and file type do. `add-to-menu.sh remove` undoes it.
+
 On the first start the launcher asks if it may send reports to Tango. Please choose **Don't send**: a fault in this version is most likely ours.
 
 The launcher also fetches updates of the game. The headset then translates the new game (about four minutes). An update of Tango's can break the
 VR part until this repository has been adapted to it. To update the VR part, run the installer of a newer version; saves and settings stay.
 
-To remove it, delete `~/sm64ds-vr` and the entry in Steam. Your saves are in `~/sm64ds-vr/kit/save`.
+To remove it, run `add-to-menu.sh remove` if you used it, then delete `~/sm64ds-vr` and the entry in Steam. Your saves are in `~/sm64ds-vr/kit/save`.
 
 ## Controls
 
@@ -67,8 +70,8 @@ The bottom row of the keyboard changes how a level looks:
 ## Known limits
 
 - Not tried yet: voice chat with the headset's own microphone, and signing in to a Tango account
-- While a level loads or closes, a few pictures are shown twice
-- From the launcher, the Windows shortcut, the file association and the F6 key do nothing here
+- When a level closes, a few pictures are shown twice
+- The launcher's own button for Windows shortcuts does nothing here (use `add-to-menu.sh`), and neither does F6, which would send a report to Tango
 - Mods that are Windows programs are translated too. The six tried so far load and run; one made for another version of the game does not, just as on Windows
 
 ## How it works
