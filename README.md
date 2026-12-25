@@ -1,92 +1,90 @@
-# SM64DS PC Port
+# Super Mario 64 DS in VR on the Steam Frame
 
-A native Windows build of Super Mario 64 DS, made from the
-[sm64ds-decomp](https://github.com/tangosdev/sm64ds-decomp) decompilation. The game's own
-code, compiled for the PC, with a small platform layer in place of the DS hardware.
+Play [Tango's PC port of Super Mario 64 DS](https://tangos.dev/port) inside the Steam Frame, with the levels all around you. It runs on the headset
+itself: no PC and no streaming.
 
-This repo is the plain port: the base game, played the way the cartridge plays it.
+This is an early version. It has been tested on a real headset, but by scripts: hardly anyone has worn it while playing. Please report what feels wrong.
 
-**Just want to play?** The official download is at
-**[tangos.dev/downloads](https://tangos.dev/downloads)**. That is the only official place to get
-the port; builds from anywhere else are not ours. You still need your own copy of the game.
+**Nothing of the game is in here.** You need your own cartridge dump (European version, `.nds`). The installer does the rest:
 
-## What is in here
+1. It fetches Tango's official PC release from tangos.dev and checks its checksum.
+2. The headset translates the **game** in it, `walk_window.exe`, from a Windows program into one for its own ARM processor. The VR drawing is built in.
+3. Tango's launcher is not translated. It runs on the headset as it is, with small stand-ins for the parts of Windows it asks for, and starts the VR game.
 
-- `port/`: the port itself (the platform layer, the build, the tools and tests).
-- `decomp/`: the decompilation, as a git submodule pinned to the commit this port builds
-  against (`port/DECOMP_PIN` names the same commit).
+This is not a project of Tango's or Nintendo's. Please report problems with the VR version here and not to Tango.
 
-There is no game data in this repo. No ROM, no extracted files, no Nintendo art. The build
-reads those from your own copy of the game.
+## What works
 
-## You need
+- Every level in 3D around you, cutscenes on a big screen with depth, menus and minigames on a screen in front of you
+- Everything the PC version has: its launcher with settings and mods, co-op, VS and Adventure Online together with PC players, voice and text chat,
+  photo mode, save states, HD textures
+- Up to 120 pictures a second. In busy places the picture gets a little less sharp instead of stuttering
+- Views: with the game's camera, as a small level on a table in your own room, or out of Mario's eyes
 
-- Your own dump of **Super Mario 64 DS, Europe** (the `.nds` file). Its SHA-1 is
-  `1367529f2cb23e76ef295cb1727333ae8f0a6cd7`. Other regions do not work.
-- Windows 10 or 11.
-- Visual Studio 2022 (Build Tools, Community, Professional or Enterprise) with the
-  "Desktop development with C++" workload, which brings the 32-bit C++ compiler, CMake and
-  Ninja. The build finds it through `vswhere`, so any install folder works.
-- Python 3.12 or newer on `PATH`, with `pip install ndspy pefile capstone==5.0.9`.
-- Git.
-- `dsd` 0.11.0 from the ds-decomp toolkit
-  (https://github.com/AetiasHax/ds-decomp/releases, release `v0.11.0`), saved as
-  `decomp\tools\bin\dsd.exe`. It is only used once, to unpack your cartridge.
+## Install
 
-SDL3 is in the tree (`port/third_party/SDL3`); nothing to install for it.
+On the headset, in a terminal (desktop mode, or over SSH):
 
-## Build
+```
+curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.1.0.tar.gz | tar xz
+cd sm64ds-frame-vr-0.1.0
+port/x86/launcher/install.sh ~/Downloads/your-game.nds
+~/sm64ds-vr/src/port/x86/launcher/add-to-steam.sh
+```
 
-The full steps, tested on a fresh clone, are in
-[port/docs/BUILDING.md](port/docs/BUILDING.md). In short, from a command prompt:
+It takes about five minutes and 1 GB in `~/sm64ds-vr`. Then start **SM64DS_PORT_VR** in Steam. `add-to-steam.sh` needs developer mode; without it, add
+`~/sm64ds-vr/start.sh` to Steam yourself as a non-Steam game.
 
-    git clone --recurse-submodules https://github.com/tangosdev/sm64ds-pc-port.git
-    cd sm64ds-pc-port
+On the first start the launcher asks if it may send reports to Tango. Please choose **Don't send**: a fault in this version is most likely ours.
 
-Unpack your cartridge into the decomp, make the asset catalog and the file list (once per
-checkout). Use the full path to your `.nds` file:
+The launcher also fetches updates of the game. The headset then translates the new game (about four minutes). An update of Tango's can break the
+VR part until this repository has been adapted to it. To update the VR part, run the installer of a newer version; saves and settings stay.
 
-    python decomp\tools\unpack.py "C:\path\to\your.nds"
-    decomp\tools\bin\dsd.exe rom extract --rom "C:\path\to\your.nds" --output-path decomp\extracted\dsd
-    python decomp\tools\asset_catalog.py generate "C:\path\to\your.nds" --manifest build\assets\files.tsv --handles build\assets\handles.tsv --nitrofs build\assets --file-header build\generated\NitroFileId.h --handle-header build\generated\AssetHandle.h
-    python port\tools\ntr_manifest.py
+To remove it, delete `~/sm64ds-vr` and the entry in Steam. Your saves are in `~/sm64ds-vr/kit/save`.
 
-Then build:
+## Controls
 
-    port\build-port.cmd
+The buttons are those of a gamepad: left stick walks, right stick turns the camera, A jumps, B attacks.
 
-The game is `build\port\walk_window.exe`. Run it from the repo folder.
+| | |
+|---|---|
+| Right controller | points at screens and menus |
+| Right grip | touches where it points: menus, minigames, the touch screen. On the keyboard the trigger does too |
+| Left grip | shows and hides the keyboard: chat, photo mode, map, save states, party and more |
+| Hold View | looks straight ahead again, at the right height |
+| Hold View + right stick up/down | sets the height |
 
-To check a build the way the project does, run the full test battery (it builds first):
+The bottom row of the keyboard changes how a level looks:
 
-    python port\tools\battery.py
+- **View**: game (the game's camera), table (small, in your room) or Mario (out of his eyes)
+- **Turn**: smooth, or in steps of 30 or 45 degrees
+- **Edges**: clear, or darker while things move fast. Helps if VR makes you ill
+- **World**: how large everything is
 
-It ends with `battery: ALL GREEN`.
+## Known limits
 
-## Where things live
+- Chat and the counters on the panel move at the game's own 30 steps a second
+- From the launcher, the Windows shortcut, the file association and the F6 key do nothing here
+- Mods that are Windows programs are translated too. The six tried so far load and run; one made for another version of the game does not, just as on Windows
 
-`decomp/` is found on its own. To build against another decomp checkout, set
-`SM64DS_DECOMP_ROOT` to it (or pass `-DDECOMP_ROOT=` to CMake). The build output stays in
-this repo's `build/` either way.
+## How it works
 
-`port/README.md` is the port's own guide: how the game boots, the save file, and the
-developer switches.
+This is a fork of [tangosdev/sm64ds-pc-port](https://github.com/tangosdev/sm64ds-pc-port). The VR version is in `port/x86` and `port/wasm`; everything else
+is Tango's source, unchanged ([its README](README-PC.md)). The VR version does not build from that source, because the public source has no online play or
+launcher. It starts from the finished PC release instead.
 
-## Updating the decomp
+`port/x86/x86c.py` turns the machine code of `walk_window.exe` into C, function by function, and clang makes an ARM64 program of that on the headset.
+`win*.c` answers the Windows functions it calls. `hooks.txt` names the few functions that are replaced to get the 3D scene, and `vr_game.c` and
+`port/wasm/host_frame/` draw that scene for both eyes with Vulkan and OpenXR. `port/x86/launcher/` runs Tango's launcher, a .NET program, on ARM Linux.
 
-The port follows the decomp in steps. A bump moves the submodule and `port/DECOMP_PIN`
-together and re-applies the port's patches to the decomp (`port/decomp_patches/`). The
-battery fails when the two disagree, so after a `git pull` run
-`git submodule update --init` before you build.
-The full procedure is in [port/docs/DECOMP_BUMP.md](port/docs/DECOMP_BUMP.md).
+Tests: `port/x86/difftest.py` compares the translation with the original machine code in an emulator. `port/wasm/host_frame/vr_test.c`,
+`keys.c` and `port/x86/clip.c` have small tests of their own; the first line of each says how to run them.
 
-## Credits
+## Credits and licence
 
-[CREDITS.md](CREDITS.md) lists everyone who worked on the port and on the decomp it is built
-from, the testers, and the third-party code.
+MIT, see [LICENSE](LICENSE). The game's port is by [Tango](https://github.com/tangosdev/sm64ds-pc-port) and everyone in its credits. Parts of the Linux
+host come from [h2ug's PS3 version](https://github.com/h2ug/sm64ds-ps3). [stb_image](https://github.com/nothings/stb) is by Sean Barrett (public domain
+or MIT), the [OpenXR headers](https://github.com/KhronosGroup/OpenXR-SDK) are by the Khronos Group (Apache 2.0 or MIT). Written with Claude, Anthropic's
+coding assistant.
 
-## License
-
-The original work in this repo is released under the MIT License, see [LICENSE](LICENSE).
-It grants no rights to any Nintendo material, which is not present here. Third-party code
-under `port/third_party/` keeps its own license.
+Super Mario 64 DS belongs to Nintendo. This project is not connected with Nintendo.

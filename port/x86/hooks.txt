@@ -1,0 +1,114 @@
+# hooks.txt -- read by x86c.py. Names as in walk_window.symtab, so that a new release needs no new addresses.
+# hook ALIAS NAME: port/x86 may put its own function there. data ALIAS NAME: AT_ALIAS is where that variable is. patch NAME: the program writes a jump over the start of this one
+# (cpu.c stops with a message when it does so to one that is not listed).
+patch ?ClosestPlayer@dActor_c@@QAEPAUdaPly_c@@XZ
+patch ?ClosestNonVanishPlayer@dActor_c@@QAEPAUdaPly_c@@XZ
+patch ?TrackNearestPlayers@daBtn_c@@QAEXXZ
+patch ?StartTalk@daPly_c@@QAEHAAUfBase_c@@_N@Z
+patch ?DistToCPlayer@dActor_c@@QAEHXZ
+patch ?UntrackAndSpawnStar@dActor_c@@QAEPAU1@AACIABUVector3@@E@Z
+patch ?Update@dCc_c@@QAEXXZ
+# ---- the same thing done by the C library (cpu.c)
+hook memmove _memmove
+hook memset _memset
+hook memcmp _memcmp
+hook memchr _memchr
+hook strlen _strlen
+# ---- three cores at once (win.c)
+hook parallel_rows ?gx_parallel_rows@ntr@@YAXHHP6AXPAXHH@Z0H@Z
+data par_serial ?g_par_serial@ntr@@3HA
+# ---- the headset (vr_game.c): the seam of ntr/gx.h and hal/gpu_raster.h, gpu_present.h
+hook gpu_configure _port_gpu_raster_configure
+hook present_enabled _port_gpu_present_enabled
+hook present_card _port_gpu_present_card_frame
+hook present_retained _port_gpu_present_retained_frame
+hook present_frame _port_gpu_present_frame
+hook present_repeat_skip _port_gpu_present_repeat_skip
+hook card_held _port_gpu_card_held
+hook card_fade _port_gpu_card_set_fade
+hook card_fade256 _port_gpu_card_set_fade256
+hook card_mask _port_gpu_card_set_mask
+hook card_veil _port_gpu_card_set_veil
+hook card_fade_recorded _port_gpu_card_fade_recorded
+hook card_compose _port_gpu_card_compose
+hook card_view _port_gpu_card_retained_view
+hook card_between _port_gpu_card_compose_inter
+hook between_fade _port_gpu_card_inter_fade
+hook between_fade256 _port_gpu_card_inter_fade256
+hook between_fade_off _port_gpu_card_inter_fade_off
+hook between_cut _port_gpu_card_inter_cut
+hook between_glide _port_gpu_card_inter_glide
+hook between_scroll _port_gpu_card_inter_scroll
+hook between_veil _port_gpu_card_inter_veil
+hook between_patch _port_gpu_card_inter_patch
+hook card_slide _port_gpu_card_slide
+hook card_shot _port_gpu_card_shot
+hook text_ready _port_gpu_hl_ready
+hook text_begin _port_gpu_hl_begin
+hook text_end _port_gpu_hl_end_rows
+hook text_boxes _port_gpu_hl_bands
+hook text_reset _port_gpu_hl_reset
+hook text_apply _port_gpu_hl_apply_cpu
+hook text_pin _port_gpu_hl_pin
+hook text_pinned _port_gpu_hl_pinned
+hook sheet_begin ?hl_begin_surface@@YA?AUOvlSurface@@HABU1@@Z
+hook sheet_end ?hl_end_surface@@YAXABUOvlSurface@@@Z
+hook toast ?toast_draw@@YAXABUOvlSurface@@@Z
+hook menu ?menu_draw@@YAXABUOvlSurface@@@Z
+data menu_on ?menu_on@@3HA
+data online_why _ss_online_why
+data lobby_open _lobby_page_open
+hook tag_size _port_gpu_tagspr_size
+hook tag_put _port_gpu_tagspr_put
+hook tag_draw _port_gpu_tagspr_draw
+hook gx_set_gpu ?gx_set_gpu_opaque@ntr@@YAXP6AHPBUGxGpuFrame@1@@Z@Z
+hook gx_retired ?gx_take_retired_textures@ntr@@YAHPAIH@Z
+# every triangle of the 3D goes through emit_tri_near, or, of a rounded model, smooth_emit_grid_cpu
+hook emit_tri_near ?emit_tri_near@?A0xa005fcac@ntr@@YAXABUGxVertex@2@00@Z
+hook smooth_grid ?smooth_emit_grid@?A0xa005fcac@ntr@@YAXPBMHQBUSmoothVertex@2@PBUMat@12@J0@Z
+hook smooth_grid_cpu ?smooth_emit_grid_cpu@?A0xa005fcac@ntr@@YAXPBMHQBUSmoothVertex@2@PBUMat@12@PBUGxTriangle@2@20_N4@Z
+data smooth_defer ?g_grid_defer@?A0xa005fcac@ntr@@3HA
+data smooth_table ?smooth_grid_table@ntr@@YAPBUSmoothGridTable@1@H@Z
+data smooth_index ?smooth_grid_tri_index@ntr@@YAPBGH@Z
+data smooth_tris ?smooth_grid_tris@ntr@@YAHH@Z
+hook edges ?gx_configure_anti_aliasing@ntr@@YAXH@Z
+hook fill_tri_state ?fill_tri_state@?A0xa005fcac@ntr@@YAXAAUGxTriangle@2@@Z
+hook gx_reset ?gx_reset@ntr@@YAXXZ
+hook gx_render ?gx_render@ntr@@YAXAAUFramebuffer@1@@Z
+hook between_begin ?gx_interp_begin@ntr@@YAHM@Z
+hook between_end ?gx_interp_end@ntr@@YAXXZ
+hook screen_begin _port_gx_interp_screen_begin
+hook screen_end _port_gx_interp_screen_end
+hook wipe_render _port_fader_wipe_render
+hook scene_tick _port_scene_tick
+hook camera_render ?k1_level_camera_render_hook@@YAXPAX@Z
+hook actor_render _port_actor_render
+hook player_body _hal_render_player_world_body
+hook clip ?TransformAndClip@dClipper@@QAEHAATMatrix4x3@@AAUVector3@@H1@Z
+hook grad_spec ?gx_grad_spec@ntr@@YAXHMMH@Z
+data gx_state ?g@?A0xa005fcac@ntr@@3UState@12@A
+data gpu_on ?g_on@?A0x71e332e6@@3HA
+data gpu_started ?g_started@?A0x71e332e6@@3HA
+data grad_quiet ?g_grad_quiet@?A0xa005fcac@ntr@@3HA
+data wipe_draw ?g_wipe_draw@?A0x19c8d945@@3PAXA
+data wipe_scale ?g_wipe_draw_scale@?A0x19c8d945@@3HA
+data level_view _data_0209b3ec
+data actors _data_0209b468
+data players _gPlayers
+data me _data_0209f250
+data body_at _port_adventure_ghost_bodypos
+data names ?g_nt_items@@3HA
+data name ?g_nt_item@@3PAUNtItem@@A
+data name_view ?g_nt_vp@@3PAHA
+data name_proj ?g_nt_proj@@3PAMA
+data name_wide ?g_nt_widen@@3MA
+data cutscene _gRunningKuppaScript
+hook tick_picture ?ip_present_tick@@YAXXZ
+data tick_owns ?ip_owns_picture@@YAHXZ
+data tick_alpha ?ip_present_alpha@@YAXN@Z
+data tick_plain ?ip_present_plain_or_skip@@YAXPAH_J@Z
+data tick_t0 ?g_ip_tick_t0@@3_JA
+data tick_len ?g_ip_tick_len@@3_JA
+data tick_waits ?g_ip_deferred@@3HA
+data tick_shown ?g_ip_tick_shown@@3HA
+data tick_cost ?g_ip_cost_ms@@3NA

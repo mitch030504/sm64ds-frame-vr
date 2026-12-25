@@ -1,0 +1,15 @@
+#!/bin/bash
+# sm64ds-vr: what Tango's launcher starts as "the game" (GameExeRelativePath in launcher_config.json). It stands in the game's folder (start.sh puts it
+# there) and starts the translated game for exactly the walk_window.exe that stands beside it.
+kit=$(cd "$(dirname "$0")" && pwd); root=${SM64DS_VR_ROOT:-$(dirname "$kit")}; src=$root/src/port/x86
+export PYTHON=${PYTHON:-$root/python/bin/python3} X86_MOD_SH=$src/mod.sh SM64DS_ASSET_ROOT="Z:$kit" XR_RUNTIME_JSON=${XR_RUNTIME_JSON:-/opt/steamvr/steamxr_linuxarm64.json}
+unset DOTNET_STARTUP_HOOKS DOTNET_ROOT SM64DS_KIT
+app=$root/app/$(sha256sum "$kit/walk_window.exe" | cut -c1-16)
+[ -x "$app/walk_window" ] || { echo "the game is not translated: start it with start.sh"; exit 1; }
+# mods that are programs: translated here, before the picture goes to the headset. A few seconds each, once
+new=(); for d in "$kit"/mods/*/plugin/*.dll; do [ ! -e "$d" ] || [ -e "$root/app/mods/$(sha256sum "$d" | cut -c1-16)/mod.so" ] || new+=("$d"); done
+if [ ${#new[@]} -gt 0 ]; then
+    k=0; for d in "${new[@]}"; do echo "# Getting mod $(basename "$(dirname "$(dirname "$d")")") ready for the headset."; "$src/mod.sh" dll "$kit" "$app" "$d" || echo "[mods] $d: see $root/app/mods" >&2; k=$((k + 1)); echo $((k * 100 / ${#new[@]})); done |
+        { [ -n "$DISPLAY" ] && zenity --progress --auto-close --no-cancel --width=420 --title="SM64DS VR" --text="Getting mods ready" 2> /dev/null || cat > /dev/null; }
+fi
+cd "$kit" && exec "$app/walk_window" "$app" "$kit"
