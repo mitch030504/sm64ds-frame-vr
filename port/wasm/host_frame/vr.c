@@ -484,13 +484,13 @@ u32 w2c_port_gpu_settle(P *p, u32 at)
 }
 
 /* ------------------------------------------------------------------ for the headset's thread */
-void vr_take(VrPicture *out, uint64_t frame, uint64_t done)
+void vr_take(VrPicture *out, uint64_t frame, uint64_t done, int unseen)
 {
     pthread_mutex_lock(&g_lock);
     g_done = done;
     /* a level's picture now and then comes flat, one tick long: only a row of them is another screen */
     if (g_flat_since && host_clock_ns(0) - g_flat_since > 150000000ull) { while (g_nrow) row_next(); hold(&g_shown, -1); }
-    else if (g_nrow) row_next();
+    else if (g_nrow && (!unseen || g_nrow == ROW)) row_next();       /* all is black: a full row first, a level's first ticks take longer */
     if (g_shown < 0) memset(out, 0, sizeof *out);
     else {
         g_slot[g_shown].last = frame;

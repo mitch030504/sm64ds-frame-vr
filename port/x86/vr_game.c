@@ -658,8 +658,8 @@ void HOOK_present_repeat_skip(Cpu *c) { MINE(present_repeat_skip) BACKTO(0); }
 void HOOK_tick_picture(Cpu *c)
 {
     ORIG_tick_picture(c);
-    int64_t last, period; int waiting;
-    if (!vr() || !g_kept || !g_kind || !L32(AT_tick_waits) || !xr_refresh(&last, &period, &waiting) || !x86_call(c, AT_tick_owns, 0, NULL)) return;
+    int64_t last, period = 0; int waiting;
+    if (!vr() || !g_kept || !g_kind || !L32(AT_tick_waits) || (xr_refresh(&last, &period, &waiting), period <= 0) || !x86_call(c, AT_tick_owns, 0, NULL)) return;
     const double len = (double)L64(AT_tick_len) / 1e7, spent = (double)(i64)(win_now() - L64(AT_tick_t0)) / 1e7;
     int n = (int)(len * 1e9 / (double)period + 0.5);
     double cost; memcpy(&cost, AT(AT_tick_cost), 8);

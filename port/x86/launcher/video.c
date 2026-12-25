@@ -1,14 +1,20 @@
 // video.c: the part of Windows' Media Foundation with which Tango's launcher plays the videos of mods, on ffmpeg. One library under three names
 // (mfplat.dll, mfreadwrite.dll, ole32.dll). Objects are COM: a table of functions, places as in mfobjects.h and mfreadwrite.h.
 //   cc -shared -fPIC -O2 video.c -o mfplat.dll $(pkg-config --cflags --libs libavformat libavcodec libavutil libswresample)
+#define _GNU_SOURCE
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/opt.h>
 #include <libswresample/swresample.h>
+#include <errno.h>
+#include <spawn.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #define FAIL ((int32_t)0x80004005)
 #define NOT_THERE ((int32_t)0xC00D36E6)
 typedef struct { uint32_t a, b, c, d; } Guid;
@@ -196,6 +202,29 @@ int32_t MFStartup(uint32_t version, uint32_t flags) { (void)version; (void)flags
 int32_t MFCreateAttributes(Attr **a, uint32_t n) { (void)n; return (*a = attr()) ? 0 : FAIL; }
 int32_t MFCreateMediaType(Attr **a) { return (*a = attr()) ? 0 : FAIL; }
 int32_t CoInitializeEx(void *r, uint32_t how) { (void)r; (void)how; return 0; }
+
+/* "Make shortcuts" in the launcher: it fills in a Windows shortcut (IShellLinkW) and saves it (IPersistFile, the 7th of its functions). Saving is
+   add-to-menu.sh here; what is filled in is known there already. */
+static int32_t ok_(void) { return 0; }
+static int32_t link_as(void *o, const void *iid, void **out) { (void)iid; *out = o; return 0; }
+static int32_t link_save(void *o, const uint16_t *path, int32_t remember)
+{
+    (void)o; (void)path; (void)remember;
+    const char *root = getenv("SM64DS_VR_ROOT"); char tool[4096]; pid_t p; int how = 0;
+    if (!root || (size_t)snprintf(tool, sizeof tool, "%s/src/port/x86/launcher/add-to-menu.sh", root) >= sizeof tool) return FAIL;
+    if (posix_spawn(&p, tool, NULL, NULL, (char *const[]){tool, NULL}, environ)) return FAIL;
+    while (waitpid(p, &how, 0) < 0) if (errno != EINTR) return FAIL;
+    return WIFEXITED(how) && !WEXITSTATUS(how) ? 0 : FAIL;
+}
+#define OK (void *)ok_
+static void *const g_link[21] = {(void *)link_as, OK, OK, OK, OK, OK, (void *)link_save, OK, OK, OK, OK, OK, OK, OK, OK, OK, OK, OK, OK, OK, OK};
+int32_t CoCreateInstance(const void *what, void *outer, uint32_t where, const void *iid, void **out)
+{
+    static void *const *one = g_link;
+    (void)what; (void)outer; (void)where; (void)iid;
+    *out = &one;
+    return 0;
+}
 void CoUninitialize(void) {}
 int32_t MFCreateSourceReaderFromURL(const uint16_t *name, Attr *a, Reader **out)
 {

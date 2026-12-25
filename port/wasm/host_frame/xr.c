@@ -915,7 +915,7 @@ static void events(void)
 
 /* The game puts its pictures up between two of the moments at which they are taken here (hal/pace_lock.cpp). The runtime wakes
    this thread a little early or late; how long before the picture is seen, on average, is steady. */
-static struct { int64_t last, period; } g_refresh;      /* g_lock */
+static struct { int64_t last, period; int sure; } g_refresh;      /* g_lock; sure: last is averaged over enough of them */
 static void refresh_note(XrTime shown, XrDuration period)
 {
     static double lead;
@@ -924,7 +924,8 @@ static void refresh_note(XrTime shown, XrDuration period)
     lead = n++ && fabs(is - lead) < 5e7 ? lead + (is - lead) / 64 : is;
     pthread_mutex_lock(&g_lock);
     g_refresh.last = shown - (int64_t)lead;
-    g_refresh.period = n > 240 ? period : 0;
+    g_refresh.period = period;
+    g_refresh.sure = n > 240;
     pthread_mutex_unlock(&g_lock);
 }
 int xr_refresh(int64_t *last, int64_t *period, int *waiting)
@@ -934,8 +935,9 @@ int xr_refresh(int64_t *last, int64_t *period, int *waiting)
     pthread_mutex_lock(&g_lock);
     *last = g_refresh.last;
     *period = g_refresh.period;
+    const int sure = g_refresh.sure;
     pthread_mutex_unlock(&g_lock);
-    return *period > 0;
+    return sure;
 }
 
 /* one line every ten seconds: how the refreshes went */
@@ -1010,7 +1012,7 @@ static void frame(void)
     static uint64_t count;
     VrPicture pic;
     ++count;
-    vr_take(&pic, count, count > GX_FRAMES ? count - GX_FRAMES : 0);
+    vr_take(&pic, count, count > GX_FRAMES ? count - GX_FRAMES : 0, t0 < g_veil);
     centre_keep(fs.predictedDisplayTime, pic.kind, t0);
     static unsigned was_serial;
     if (pic.kind == VR_PLAY && was_serial) { if (pic.serial == was_serial) g_again += t0 > g_veil; else g_missed_pic += pic.serial - was_serial - 1; }

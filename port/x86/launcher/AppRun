@@ -1,0 +1,31 @@
+#!/bin/bash
+# AppRun: what the AppImage starts (make-appimage.sh makes it). As on a PC it is one file to open: the first time it installs everything in ~/sm64ds-vr
+# (install.sh), a newer AppImage brings its own version there, and after that it is just the launcher (start.sh).
+root=${SM64DS_VR_ROOT:-$HOME/sm64ds-vr}; here=$APPDIR/port/x86/launcher; new=$(cat "$here/version"); is=$(cat "$root/installed" 2> /dev/null); log=$root/install.log
+gui() { [ -n "$DISPLAY$WAYLAND_DISPLAY" ] && zenity "$@" --width=480 --title="SM64DS VR" 2> /dev/null; }
+stop() { echo "$1" >&2; gui --error --no-markup --text="$1"; exit 1; }
+if [ "$(printf '%s\n' "$is" "$new" | sort -V | tail -1)" != "$is" ]; then                                 # never an older one over a newer one
+    ! pgrep -f "^$root/(dotnet/dotnet|app/)" > /dev/null || stop "The game or its launcher is still open. Close it first: this file brings version $new."
+    first=; rom=; [ -e "$root/kit/walk_window.exe" ] || first=1
+    if [ -n "$first" ]; then
+        gui --question --no-markup --ok-label="Install" --cancel-label="Not now" --text="Super Mario 64 DS in VR gets installed in $root.
+
+It fetches Tango's official release from tangos.dev (a download of 100 MB, 800 MB when installed) and gets it ready for the headset. That takes a few minutes, once.
+
+You need your own cartridge dump: the European version, a .nds file. Next you can say where it is." || [ -z "$DISPLAY$WAYLAND_DISPLAY" ] || exit 0
+        rom=$(gui --file-selection --filename="$HOME/Downloads/" --file-filter="Nintendo DS (*.nds) | *.nds *.NDS")                    # none: the launcher says where to put it
+    fi
+    mkdir -p "$root"
+    set -o pipefail
+    if ! LATER=1 ROOT=$root "$here/install.sh" ${rom:+"$rom"} 2>&1 | tee "$log" | if [ -n "$DISPLAY$WAYLAND_DISPLAY" ]; then
+            sed -u 's/^/# /' | { gui --progress --pulsate --auto-close --no-cancel --text="Installing"; cat > /dev/null; }; else cat; fi
+    then stop "Installing did not work: $(tail -n 1 "$log")
+
+All of it is in $log. Opening this file again tries it again."; fi
+    if [ -n "$first" ] && gui --question --no-markup --text="Put it in your Steam library too? Then you can start it there in the headset."; then
+        said=$("$root/src/port/x86/launcher/add-to-steam.sh" 2>&1) || gui --info --no-markup --text="That did not work by itself. Right-click this file and choose \"Add to Steam\": $APPIMAGE
+
+$(tail -n 1 <<< "$said")"
+    fi
+fi
+exec "$root/start.sh" "$@"

@@ -18,7 +18,7 @@ internal static class StartupHook
         if (!string.IsNullOrEmpty(kit)) AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", kit.TrimEnd('/') + "/");
     }
 
-    static readonly string[] Open = { "TokenStore.get_CanStore", "PadReader.Get", "LauncherMusic.set_Playing", "MediaFoundation.Available" };
+    static readonly string[] Open = { "TokenStore.get_CanStore", "PadReader.Get", "LauncherMusic.set_Playing", "MediaFoundation.Available", "ShellLink.Write" };
 
     static int Main(string[] args)
     {

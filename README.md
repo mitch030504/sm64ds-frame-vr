@@ -26,27 +26,33 @@ This is not a project of Tango's or Nintendo's. Please report problems with the 
 
 ## Install
 
-On the headset, in a terminal (desktop mode, or over SSH):
+1. In desktop mode on the headset, download `SM64DS-VR-aarch64.AppImage` from the [releases](https://github.com/mitch030504/sm64ds-frame-vr/releases).
+2. Right-click it, Properties, Permissions, and allow it to be executed. Then open it.
+3. Say where your `.nds` file is. It then installs everything in `~/sm64ds-vr`: 800 MB, and about five minutes plus the download from tangos.dev (100 MB).
+4. Let it put the game in your Steam library, and start **SM64DS_PORT_VR** there. This needs developer mode; without it, right-click the AppImage and
+   choose "Add to Steam".
+
+After that the AppImage opens Tango's launcher straight away, as `SM64DSLauncher.exe` does on a PC. A newer AppImage brings the newer VR part; saves and
+settings stay. In the launcher's settings, "make shortcuts" puts it in the menu and on the desktop, and lets it open mods (`.tang` files).
+
+<details><summary>Without the AppImage, in a terminal or over SSH</summary>
 
 ```
-curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.2.3.tar.gz | tar xz
-cd sm64ds-frame-vr-0.2.3
+curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.2.4.tar.gz | tar xz
+cd sm64ds-frame-vr-0.2.4
 port/x86/launcher/install.sh ~/Downloads/your-game.nds
 ~/sm64ds-vr/src/port/x86/launcher/add-to-steam.sh
 ```
 
-It takes about five minutes and 1 GB in `~/sm64ds-vr`. Then start **SM64DS_PORT_VR** in Steam. `add-to-steam.sh` needs developer mode; without it, add
-`~/sm64ds-vr/start.sh` to Steam yourself as a non-Steam game.
-
-For desktop mode, `~/sm64ds-vr/src/port/x86/launcher/add-to-menu.sh` puts the launcher in the menu and lets it open mods (`.tang` files), as the PC version's
-shortcut and file type do. `add-to-menu.sh remove` undoes it.
+`port/x86/launcher/make-appimage.sh OUT.AppImage` makes the AppImage from this repository.
+</details>
 
 On the first start the launcher asks if it may send reports to Tango. Please choose **Don't send**: a fault in this version is most likely ours.
 
 The launcher also fetches updates of the game. The headset then translates the new game (about four minutes). An update of Tango's can break the
-VR part until this repository has been adapted to it. To update the VR part, run the installer of a newer version; saves and settings stay.
+VR part until this repository has been adapted to it. To update the VR part, open the AppImage of a newer version.
 
-To remove it, run `add-to-menu.sh remove` if you used it, then delete `~/sm64ds-vr` and the entry in Steam. Your saves are in `~/sm64ds-vr/kit/save`.
+To remove it, run `~/sm64ds-vr/src/port/x86/launcher/add-to-menu.sh remove` if you made shortcuts, then delete `~/sm64ds-vr` and the entry in Steam. Your saves are in `~/sm64ds-vr/kit/save`.
 
 ## Controls
 
@@ -69,9 +75,9 @@ The bottom row of the keyboard changes how a level looks:
 
 ## Known limits
 
-- Not tried yet: voice chat with the headset's own microphone, and signing in to a Tango account
+- Not tried yet: voice chat with the headset's own microphone. Signing in was tried with a made-up account server, not with a real Tango account
 - When a level closes, a few pictures are shown twice
-- The launcher's own button for Windows shortcuts does nothing here (use `add-to-menu.sh`), and neither does F6, which would send a report to Tango
+- F6 does nothing here: it would send a report to Tango. The launcher's "add to Steam" does not find Steam either; the AppImage does that
 - Mods that are Windows programs are translated too. The six tried so far load and run; one made for another version of the game does not, just as on Windows
 
 ## How it works

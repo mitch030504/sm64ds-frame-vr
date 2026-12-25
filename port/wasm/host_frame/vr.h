@@ -33,7 +33,7 @@ void vr_head(const float at[3]);   /* where the head is now, metres from where t
 
 /* The newest picture. frame counts the caller's frames; those before `done` have left the chip. The scene stays as it is
    until the frame it was taken for is done. */
-void vr_take(VrPicture *out, uint64_t frame, uint64_t done);
+void vr_take(VrPicture *out, uint64_t frame, uint64_t done, int unseen);
 int vr_waiting(void);              /* pictures that are not up yet */
 void vr_flat(void);                /* a flat picture was shown */
 void vr_report(void);              /* a line about the pictures since the last one */
