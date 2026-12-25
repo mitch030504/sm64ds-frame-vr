@@ -73,7 +73,8 @@ hook gx_retired ?gx_take_retired_textures@ntr@@YAHPAIH@Z
 hook emit_tri_near ?emit_tri_near@?A0xa005fcac@ntr@@YAXABUGxVertex@2@00@Z
 hook smooth_grid ?smooth_emit_grid@?A0xa005fcac@ntr@@YAXPBMHQBUSmoothVertex@2@PBUMat@12@J0@Z
 hook smooth_grid_cpu ?smooth_emit_grid_cpu@?A0xa005fcac@ntr@@YAXPBMHQBUSmoothVertex@2@PBUMat@12@PBUGxTriangle@2@20_N4@Z
-hook smooth_fine ?smooth_tess_factor@ntr@@YAHABUSmoothVertex@1@00ABUSmoothPolicy@1@PAH@Z
+hook smooth_try ?smooth_try@?A0xa005fcac@ntr@@YAHABUGxVertex@2@00ABUGxRaw@12@11@Z
+data smooth_note ?g_ck@?A0xa005fcac@ntr@@3UCkNote@12@A
 data smooth_defer ?g_grid_defer@?A0xa005fcac@ntr@@3HA
 data smooth_table ?smooth_grid_table@ntr@@YAPBUSmoothGridTable@1@H@Z
 data smooth_index ?smooth_grid_tri_index@ntr@@YAPBGH@Z

@@ -244,13 +244,13 @@ static void rounded(Cpu *c)                                  /* points, how fine
    picture to every refresh, what stands further away than this stays flat; it comes nearer until there is (HOOK_tick_picture). In the camera's units. */
 enum { ROUND_NEAR = 60, ROUND_FAR = 600 };
 static float g_round = ROUND_FAR;
-void HOOK_smooth_fine(Cpu *c)                                /* into how many pieces an edge goes: three corners, policy, why not */
+void HOOK_smooth_try(Cpu *c)                                 /* rounds one triangle; 0: it stays as it is */
 {
-    const u32 why = A(4);
-    ORIG_smooth_fine(c);
-    if ((i32)c->eax < 2 || !g_next || g_round >= ROUND_FAR) return;
-    float d = 0; for (u32 k = 0; k < 3; ++k) d += POS(12 + k) * POS(12 + k);         /* the model's place, not the triangle's: no gaps within one */
-    if (d > g_round * g_round) { c->eax = 1; if (why) S32(why, 3); }
+    if (g_next && g_round < ROUND_FAR) {
+        float d = 0; for (u32 k = 0; k < 3; ++k) d += POS(12 + k) * POS(12 + k);     /* the model's place, not the triangle's: no gaps within one */
+        if (d > g_round * g_round) { S32(AT_smooth_note, 0); BACKTO(0); }
+    }
+    ORIG_smooth_try(c);
 }
 void HOOK_smooth_grid(Cpu *c) { if (vr()) S32(AT_smooth_defer, 0); ORIG_smooth_grid(c); }        /* never kept whole for the program's own graphics card */
 void HOOK_smooth_grid_cpu(Cpu *c)
