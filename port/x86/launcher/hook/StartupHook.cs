@@ -21,6 +21,7 @@ internal static class StartupHook
     {
         var kit = Environment.GetEnvironmentVariable("SM64DS_KIT");
         if (!string.IsNullOrEmpty(kit)) AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", kit.TrimEnd('/') + "/");
+        if (Environment.GetEnvironmentVariable("LIBGL_KOPPER_DRI2") != null) DrawOnChip();
         if (Root == null) return;
         Environment.SetEnvironmentVariable("SM64DS_STEAM_DIR", Root + "/cache/steam");
         Directory.CreateDirectory(Root + "/cache/steam/userdata/1");
@@ -28,6 +29,26 @@ internal static class StartupHook
         f6 = PosixSignalRegistration.Create((PosixSignal)10, c => { c.Cancel = true; OnScreen(() => _ = Report()); });
         if (System.Reflection.Assembly.GetEntryAssembly()?.GetType("SM64DSLauncher.Ava.SteamShortcut")?.GetProperty("IsSteamRunning") is { } asks) asks.SetValue(null, (Func<bool>)AddToSteam);
         else Console.Error.WriteLine("add to Steam: not found in this launcher");
+    }
+
+    // The headset's screen (screen.sh) is an X server without GLX, so Avalonia would draw on the processor: 10 pictures a second. EGL does reach the graphics
+    // chip there, with what start.sh sets for Mesa. Mesa has read that from the process itself; what is taken away here only the programs started later miss.
+    static void DrawOnChip()
+    {
+        foreach (var name in new[] { "LIBGL_KOPPER_DRI2", "MESA_LOADER_DRIVER_OVERRIDE", "MESA_VK_WSI_DEBUG", "DISABLE_GAMESCOPE_WSI" }) Environment.SetEnvironmentVariable(name, null);
+        try
+        {
+            var x11 = Assembly.Load("Avalonia.X11");
+            Type kind = x11.GetType("Avalonia.X11PlatformOptions", true)!, mode = x11.GetType("Avalonia.X11RenderingMode", true)!;
+            var modes = Array.CreateInstance(mode, 2);
+            modes.SetValue(Enum.Parse(mode, "Egl"), 0); modes.SetValue(Enum.Parse(mode, "Software"), 1);
+            var options = Activator.CreateInstance(kind)!;
+            kind.GetProperty("RenderingMode")!.SetValue(options, modes);
+            var all = Assembly.Load("Avalonia.Base").GetType("Avalonia.AvaloniaLocator", true)!.GetProperty("CurrentMutable", Any)!.GetValue(null)!;
+            var bind = all.GetType().GetMethods(Any).First(m => m.Name == "Bind" && m.IsGenericMethod).MakeGenericMethod(kind).Invoke(all, null)!;
+            bind.GetType().GetMethods(Any).First(m => m.Name == "ToConstant").MakeGenericMethod(kind).Invoke(bind, new[] { options });
+        }
+        catch (Exception e) { Console.Error.WriteLine("the launcher draws on the processor: " + e); }
     }
 
     static readonly string? Root = Environment.GetEnvironmentVariable("SM64DS_VR_ROOT");

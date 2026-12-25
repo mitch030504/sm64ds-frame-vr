@@ -42,7 +42,8 @@ while :; do
     install -m 755 "$here/sm64ds-vr" "$kit/sm64ds-vr"
     "$PYTHON" -I "$here/settings.py" "$kit"                                  # an update brings Tango's launcher_config.json back
     was=$(sum "$kit/SM64DSLauncher.exe")$(sum "$kit/walk_window.exe")
-    LD_LIBRARY_PATH=${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$root/launcher DOTNET_ROOT=$root/dotnet DOTNET_STARTUP_HOOKS=$here/hook.dll${DOTNET_STARTUP_HOOKS:+:$DOTNET_STARTUP_HOOKS} DOTNET_CLI_TELEMETRY_OPTOUT=1 SM64DS_KIT=$kit \
+    chip=(); [ ! -d "$SM64DS_SCREEN" ] || chip=(LIBGL_KOPPER_DRI2=1 MESA_LOADER_DRIVER_OVERRIDE=zink MESA_VK_WSI_DEBUG=sw DISABLE_GAMESCOPE_WSI=1)      # hook/StartupHook.cs, DrawOnChip
+    env "${chip[@]}" LD_LIBRARY_PATH=${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$root/launcher DOTNET_ROOT=$root/dotnet DOTNET_STARTUP_HOOKS=$here/hook.dll${DOTNET_STARTUP_HOOKS:+:$DOTNET_STARTUP_HOOKS} DOTNET_CLI_TELEMETRY_OPTOUT=1 SM64DS_KIT=$kit \
         "$root/dotnet/dotnet" "$root/launcher/SM64DSLauncher.Ava.dll" "$@"
     rc=$?; [ "$was" != "$(sum "$kit/SM64DSLauncher.exe")$(sum "$kit/walk_window.exe")" ] || exit $rc       # updated: the same again with the new version
 done

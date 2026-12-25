@@ -37,8 +37,8 @@ settings stay. In the launcher's settings, "make shortcuts" puts it in the menu 
 <details><summary>Without the AppImage, in a terminal or over SSH</summary>
 
 ```
-curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.2.10.tar.gz | tar xz
-cd sm64ds-frame-vr-0.2.10
+curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.2.11.tar.gz | tar xz
+cd sm64ds-frame-vr-0.2.11
 port/x86/launcher/install.sh ~/Downloads/your-game.nds
 ~/sm64ds-vr/src/port/x86/launcher/add-to-steam.sh
 ```
