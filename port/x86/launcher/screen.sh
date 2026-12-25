@@ -15,7 +15,7 @@ show() { : > "$dir/ready"; SM64DS_DISPLAY="$DISPLAY" DISPLAY=$to "$(bin)" "$dir/
 show; while [ ! -s "$dir/ready" ] && kill -0 $view 2> /dev/null; do sleep 0.05; done
 if [ ! -s "$dir/ready" ]; then kill $x; rm -rf "$dir"; trap - EXIT; exec env SM64DS_SCREEN=none "$@"; fi          # no headset
 DISPLAY=$to openbox --config-file "$here/screen.xml" 2> /dev/null & wm=$!
-env -u WAYLAND_DISPLAY DISPLAY=$to GDK_SCALE=2 SM64DS_SCREEN="$dir" SM64DS_DISPLAY="$DISPLAY" SM64DS_WAYLAND="$WAYLAND_DISPLAY" "$@" & main=$!
+env -u WAYLAND_DISPLAY DISPLAY=$to GDK_SCALE=2 PATH="$here/links:$PATH" SM64DS_SCREEN="$dir" SM64DS_DISPLAY="$DISPLAY" SM64DS_WAYLAND="$WAYLAND_DISPLAY" "$@" & main=$!
 while kill -0 $main 2> /dev/null; do
     if [ -s "$dir/game" ] && kill -0 "$(cat "$dir/game")" 2> /dev/null; then :                                    # the game has the headset
     elif ! kill -0 $view 2> /dev/null; then

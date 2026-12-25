@@ -1,0 +1,8 @@
+#!/bin/bash
+# xdg-open for the launcher in the headset (screen.sh puts it first in PATH): a web page opens in the Frame's own browser, Steam's, which comes to the front
+# with the Frame's own keyboard. Signing in works from any browser on the headset: the page answers a port of the launcher's. The rest as ever.
+pipe=$HOME/.steam/steam.pipe
+case $1 in http://* | https://*)                                             # nobody reads the pipe: Steam is not there
+    [ -p "$pipe" ] && timeout 2 bash -c 'printf "%s\n" "steam://openurl/$1" > "$2"' _ "$1" "$pipe" && exit 0;;
+esac
+PATH=${PATH#"$(cd "$(dirname "$0")" && pwd)":} exec xdg-open "$@"
