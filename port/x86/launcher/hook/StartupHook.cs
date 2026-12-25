@@ -1,6 +1,7 @@
-// Two things for Tango's launcher on Linux.
+// Three things for Tango's launcher on Linux.
 //  * Loaded by .NET before it (DOTNET_STARTUP_HOOKS): the launcher works on the folder it stands in; here its own files stand apart from the
 //    game's, so SM64DS_KIT says which folder is the game's.
+//  * Loaded like that it also does what the launcher leaves to Windows: "add to Steam", and F6 for a report, which stays on the headset.
 //  * As a program, hook.dll LAUNCHER.dll: the few places that ask for Windows, and work here through winlibs.c, no longer ask, and the names
 //    build\assets\... and the updater's paths get the slashes of Linux. Every change keeps its length.
 using System;
@@ -8,7 +9,11 @@ using System.IO;
 using System.Linq;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
+using System.Reflection;
 using System.Reflection.PortableExecutable;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 
 internal static class StartupHook
 {
@@ -16,6 +21,72 @@ internal static class StartupHook
     {
         var kit = Environment.GetEnvironmentVariable("SM64DS_KIT");
         if (!string.IsNullOrEmpty(kit)) AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", kit.TrimEnd('/') + "/");
+        if (Root == null) return;
+        Environment.SetEnvironmentVariable("SM64DS_STEAM_DIR", Root + "/cache/steam");
+        Directory.CreateDirectory(Root + "/cache/steam/userdata/1");
+        Environment.SetEnvironmentVariable("SM64DS_F6_PID", Environment.ProcessId.ToString());       // win_ui.c, report_key
+        f6 = PosixSignalRegistration.Create((PosixSignal)10, c => { c.Cancel = true; OnScreen(() => _ = Report()); });
+        if (System.Reflection.Assembly.GetEntryAssembly()?.GetType("SM64DSLauncher.Ava.SteamShortcut")?.GetProperty("IsSteamRunning") is { } asks) asks.SetValue(null, (Func<bool>)AddToSteam);
+        else Console.Error.WriteLine("add to Steam: not found in this launcher");
+    }
+
+    static readonly string? Root = Environment.GetEnvironmentVariable("SM64DS_VR_ROOT");
+    static PosixSignalRegistration? f6;
+    static bool open;
+    const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+    static object? Get(object of, string name) => (of.GetType().GetProperty(name, Any)?.GetValue(of)) ?? of.GetType().GetField(name, Any)?.GetValue(of);
+    static Type Of(string name) => AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType(name)).First(t => t != null)!;
+
+    // Its "add to Steam" writes into Steam's own file and wants Steam closed, which it never is on the headset. Here the question whether Steam runs does
+    // the work (add-to-steam.sh), and what it writes after that goes into a folder that Steam does not know.
+    static bool AddToSteam()
+    {
+        var made = Root + "/cache/steam/userdata/1";
+        if (Directory.Exists(made)) Directory.Delete(made, true);
+        using var p = Process.Start(new ProcessStartInfo(Root + "/src/port/x86/launcher/add-to-steam.sh") { RedirectStandardOutput = true })!;
+        var said = p.StandardOutput.ReadToEnd().Trim();
+        p.WaitForExit();
+        var ok = p.ExitCode == 0;
+        if (ok) Directory.CreateDirectory(made);                                                     // or it finds no user, and says so at the end of its page
+        Process.Start("zenity", new[] { ok ? "--info" : "--error", "--no-markup", "--width=480", "--title=SM64DS VR", "--text=" + (ok ? "It is in your Steam library." : said.Split('\n')[^1]) });
+        return false;
+    }
+
+    static void OnScreen(Action what)
+    {
+        var d = Of("Avalonia.Threading.Dispatcher");
+        var post = d.GetMethods().First(m => m.Name == "Post" && m.GetParameters() is { Length: 2 } a && a[0].ParameterType == typeof(Action));
+        post.Invoke(d.GetProperty("UIThread")!.GetValue(null), new[] { what, Activator.CreateInstance(post.GetParameters()[1].ParameterType) });
+    }
+
+    // HomeController.ReportProblemAsync, but Tango gets nothing: what goes wrong here is most likely ours. The player can add the file to an issue.
+    static async Task Report()
+    {
+        if (open) return;
+        open = true;
+        try
+        {
+            object window = Get(Get(Of("Avalonia.Application").GetProperty("Current")!.GetValue(null)!, "ApplicationLifetime")!, "MainWindow")!, home = Get(window, "_home")!;
+            var state = (string)home.GetType().GetMethod("DescribeGameState", Any)!.Invoke(home, null)!;
+            var ask = Of("SM64DSLauncher.Ava.Home.HomeDialogs").GetMethod("ReportNote")!.Invoke(null, null)!;
+            void Say(string what, object words) => ask.GetType().GetProperty(what)!.SetValue(ask, words);
+            Say("Message", "What happened? (optional)\n\nThe report is a file on this headset. Nothing is sent.");
+            Say("AutoText", (Func<int, string>)(s => $"Saves itself in {s}s. Type to pause."));
+            Say("AutoPausedText", "Waits while you type. Press Save when ready.");
+            foreach (var b in (Array)Get(ask, "Buttons")!) if ((string)Get(b, "Id")! == "send") b.GetType().GetProperty("Label")!.SetValue(b, "Save");
+            var asked = (Task)window.GetType().GetInterface("SM64DSLauncher.Ava.Home.IHomeView")!.GetMethod("AskAsync")!.Invoke(window, new[] { ask })!;
+            await asked;
+            var note = Get(asked, "Result")!;
+            if ((string)Get(note, "Button")! != "send") return;
+            object crash = Get(Get(home, "_l")!, "Crash")!;
+            var zip = (string)crash.GetType().GetMethod("WriteManualReport")!.Invoke(crash, new object[] { ((string?)Get(note, "Text") ?? "").Trim(), state })!;
+            Directory.CreateDirectory(Root + "/reports");
+            var kept = Root + "/reports/" + Path.GetFileName(zip);
+            File.Move(zip, kept, true);                                                              // away from where the launcher sends them from
+            window.GetType().GetInterface("SM64DSLauncher.Ava.Home.IHomeView")!.GetMethod("SetStatus")!.Invoke(window, new object[] { "Report saved, not sent: " + kept });
+        }
+        catch (Exception e) { Console.Error.WriteLine("report: " + e); }
+        finally { open = false; }
     }
 
     static readonly string[] Open = { "TokenStore.get_CanStore", "PadReader.Get", "LauncherMusic.set_Playing", "MediaFoundation.Available", "ShellLink.Write" };

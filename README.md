@@ -29,8 +29,7 @@ This is not a project of Tango's or Nintendo's. Please report problems with the 
 1. In desktop mode on the headset, download `SM64DS-VR-aarch64.AppImage` from the [releases](https://github.com/mitch030504/sm64ds-frame-vr/releases).
 2. Right-click it, Properties, Permissions, and allow it to be executed. Then open it.
 3. Say where your `.nds` file is. It then installs everything in `~/sm64ds-vr`: 800 MB, and about five minutes plus the download from tangos.dev (100 MB).
-4. Let it put the game in your Steam library, and start **SM64DS_PORT_VR** there. This needs developer mode; without it, right-click the AppImage and
-   choose "Add to Steam".
+4. Let it put the game in your Steam library, and start it there: **SM64DS_PORT_VR**, or **Super Mario 64 DS VR** if developer mode is off.
 
 After that the AppImage opens Tango's launcher straight away, as `SM64DSLauncher.exe` does on a PC. A newer AppImage brings the newer VR part; saves and
 settings stay. In the launcher's settings, "make shortcuts" puts it in the menu and on the desktop, and lets it open mods (`.tang` files).
@@ -38,8 +37,8 @@ settings stay. In the launcher's settings, "make shortcuts" puts it in the menu 
 <details><summary>Without the AppImage, in a terminal or over SSH</summary>
 
 ```
-curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.2.4.tar.gz | tar xz
-cd sm64ds-frame-vr-0.2.4
+curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.2.5.tar.gz | tar xz
+cd sm64ds-frame-vr-0.2.5
 port/x86/launcher/install.sh ~/Downloads/your-game.nds
 ~/sm64ds-vr/src/port/x86/launcher/add-to-steam.sh
 ```
@@ -77,7 +76,8 @@ The bottom row of the keyboard changes how a level looks:
 
 - Not tried yet: voice chat with the headset's own microphone. Signing in was tried with a made-up account server, not with a real Tango account
 - When a level closes, a few pictures are shown twice
-- F6 does nothing here: it would send a report to Tango. The launcher's "add to Steam" does not find Steam either; the AppImage does that
+- F6 (**Report** on the keyboard in the headset) saves its report in `~/sm64ds-vr/reports` and does not send it to Tango. Add the file to an
+  [issue](https://github.com/mitch030504/sm64ds-frame-vr/issues) here if you like
 - Mods that are Windows programs are translated too. The six tried so far load and run; one made for another version of the game does not, just as on Windows
 
 ## How it works

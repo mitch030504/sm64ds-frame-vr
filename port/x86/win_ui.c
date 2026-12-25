@@ -1,5 +1,6 @@
 /* port/x86/win_ui.c -- USER32 and GDI32 without a screen: one window that has the focus, is X86_SIZE large (1280x720), and
    whose picture is what StretchDIBits brings; X86_SHOT=FILE.bmp keeps the last one. Without X86_SIZE the window is the headset's (host.c). */
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "run.h"
@@ -27,10 +28,17 @@ W(CreateWindowExA, 12)
 }
 W(DefWindowProcA, 4) { switch (a[1]) { case 0x81: return 1; case 0x10: post(0x12, 0, 0); return 0; default: return 0; } }
 W(CallWindowProcA, 5) { return CALL(c, a[0], a[1], a[2], a[3], a[4]); }
+/* F6, "report a problem": on Windows the launcher has this key for itself while the game runs. hook/StartupHook.cs waits for this signal */
+static void report_key(u32 l)
+{
+    const char *who = getenv("SM64DS_F6_PID");
+    const int pid = who ? atoi(who) : 0;
+    if (pid > 1 && !(l & 0x40000000u)) kill(pid, SIGUSR1);
+}
 static u32 peek(u32 at, int take)
 {
     u32 m, w, l;
-    while (g_host && g_in - g_out < 200 && host_event(&m, &w, &l)) { if (m >= 0x200 && m <= 0x209) g_mouse = l; if (m == 5 && l) { g_w = l & 0xFFFF; g_h = l >> 16; } if ((m == 0x100 || m == 0x101) && w < 256) g_keys[w] = m == 0x100; post(m, w, l); }
+    while (g_host && g_in - g_out < 200 && host_event(&m, &w, &l)) { if (m >= 0x200 && m <= 0x209) g_mouse = l; if (m == 5 && l) { g_w = l & 0xFFFF; g_h = l >> 16; } if ((m == 0x100 || m == 0x101) && w < 256) g_keys[w] = m == 0x100; if ((m == 0x100 || m == 0x101) && w == 0x75) { if (m == 0x100) report_key(l); continue; } post(m, w, l); }
     if (g_in == g_out) { if (!g_quit) return 0; S32(at, 0); S32(at + 4, 0x12); S32(at + 8, 0); return 1; }
     const u32 k = g_out & 255; S32(at, HWND); S32(at + 4, g_q[k].msg); S32(at + 8, g_q[k].w); S32(at + 12, g_q[k].l); S32(at + 16, (u32)(win_now() / 10000)); S64(at + 20, 0);
     if (take) ++g_out;
