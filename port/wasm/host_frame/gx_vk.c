@@ -248,6 +248,21 @@ static VkResult own_device(VkPhysicalDevice p, const VkDeviceCreateInfo *ci, VkD
 
 static void vk_start(void);
 
+/* with ordinary images too: the runtime's are not made for it */
+static int density_has(const char *name, VkPhysicalDeviceFragmentDensityMapFeaturesEXT *fd)
+{
+    uint32_t n = 0;
+    int has = 0;
+    vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &n, NULL);
+    VkExtensionProperties *p = calloc(n + 1, sizeof *p);
+    if (p && vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &n, p) == VK_SUCCESS)
+        for (uint32_t i = 0; i < n; ++i) has |= !strcmp(p[i].extensionName, name);
+    free(p);
+    VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = fd};
+    if (has) vkGetPhysicalDeviceFeatures2(g_vk.phys, &f2);
+    return has && fd->fragmentDensityMap && fd->fragmentDensityMapNonSubsampledImages;
+}
+
 int gx_vk_open(const GxMaker *m)
 {
     static const GxMaker own = {own_instance, own_pick, own_device};
@@ -260,7 +275,13 @@ int gx_vk_open(const GxMaker *m)
     VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .dynamicRendering = 1, .synchronization2 = 1};
     VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &f13, .multiview = 1};
     VkPhysicalDeviceFeatures f = {.samplerAnisotropy = 1};
-    VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f11, .queueCreateInfoCount = 1, .pQueueCreateInfos = &q, .pEnabledFeatures = &f};
+    static const char *const density = VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME;
+    VkPhysicalDeviceFragmentDensityMapFeaturesEXT fd = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_FEATURES_EXT};
+    g_vk.density = density_has(density, &fd);
+    fd.fragmentDensityMapDynamic = 0;
+    if (g_vk.density) f13.pNext = &fd;
+    VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f11, .queueCreateInfoCount = 1, .pQueueCreateInfos = &q, .pEnabledFeatures = &f,
+                             .enabledExtensionCount = g_vk.density ? 1 : 0, .ppEnabledExtensionNames = &density};
     if (m->device(g_vk.phys, &di, &g_vk.dev) != VK_SUCCESS) return 0;
     vkGetDeviceQueue(g_vk.dev, 0, 0, &g_vk.queue);
     vk_start();
@@ -321,7 +342,7 @@ static int g_npipe;
 static VkPipeline pipe_get(int pass, int prog, int fog, const GxTarget *t)
 {
     const int vr = t->clip != NULL;
-    uint32_t key = (uint32_t)(pass | prog << 3 | fog << 6 | vr << 7 | (t->views > 1) << 8 | (int)t->samples << 9);
+    uint32_t key = (uint32_t)(pass | prog << 3 | fog << 6 | vr << 7 | (t->views > 1) << 8 | (int)t->samples << 9 | (t->density != VK_NULL_HANDLE) << 16);
     pthread_mutex_lock(&g_pipe_lock);
     for (int i = 0; i < g_npipe; ++i)
         if (g_pipe[i].key == key && g_pipe[i].format == t->format) {
@@ -358,6 +379,7 @@ static VkPipeline pipe_get(int pass, int prog, int fog, const GxTarget *t)
     VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri, .stageCount = pass == 5 ? 1 : 2, .pStages = st, .pVertexInputState = &vi,
         .pInputAssemblyState = &ia, .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds,
         .pColorBlendState = &bl, .pDynamicState = &dyn, .layout = g_layout};
+    if (t->density) ci.flags = VK_PIPELINE_CREATE_RENDERING_FRAGMENT_DENSITY_MAP_ATTACHMENT_BIT_EXT;
     VkPipeline p;
     VK(vkCreateGraphicsPipelines(g_vk.dev, VK_NULL_HANDLE, 1, &ci, NULL, &p));
     if (g_npipe == (int)(sizeof g_pipe / sizeof *g_pipe)) host_fatal("too many pipelines");
@@ -786,6 +808,9 @@ void gx_scene_draw(GxScene *s, VkCommandBuffer cb, const GxTarget *t)
         .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE};
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {t->w, t->h}}, .layerCount = 1, .viewMask = t->views > 1 ? 3 : 0,
         .colorAttachmentCount = 1, .pColorAttachments = &ca, .pDepthAttachment = &da, .pStencilAttachment = &da};
+    VkRenderingFragmentDensityMapAttachmentInfoEXT fa = {VK_STRUCTURE_TYPE_RENDERING_FRAGMENT_DENSITY_MAP_ATTACHMENT_INFO_EXT, .imageView = t->density,
+        .imageLayout = VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT};
+    if (t->density) ri.pNext = &fa;
     vkCmdBeginRendering(cb, &ri);
     VkViewport vp = {0, 0, (float)t->w, (float)t->h, 0, 1};
     VkRect2D sc = {{0, 0}, {t->w, t->h}};

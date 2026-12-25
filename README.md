@@ -18,7 +18,10 @@ This is not a project of Tango's or Nintendo's. Please report problems with the 
 - Every level in 3D around you, cutscenes on a big screen with depth, menus and minigames on a screen in front of you
 - Everything the PC version has: its launcher with settings and mods, co-op, VS and Adventure Online together with PC players, voice and text chat,
   photo mode, save states, HD textures
-- Up to 120 pictures a second. In busy places the picture gets a little less sharp instead of stuttering
+- 120 pictures a second
+- Uses the headset's eye tracking: the picture is sharpest where you look, sharper than the display itself can show, and less sharp towards the edges.
+  In busy places the edges get coarser instead of the picture stuttering. The headset does this itself; the game never gets to see where you look
+- The controllers shake with ground pounds, hard landings, big enemies and blows
 - Views: with the game's camera, as a small level on a table in your own room, or out of Mario's eyes
 
 ## Install
@@ -26,8 +29,8 @@ This is not a project of Tango's or Nintendo's. Please report problems with the 
 On the headset, in a terminal (desktop mode, or over SSH):
 
 ```
-curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.1.0.tar.gz | tar xz
-cd sm64ds-frame-vr-0.1.0
+curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.2.0.tar.gz | tar xz
+cd sm64ds-frame-vr-0.2.0
 port/x86/launcher/install.sh ~/Downloads/your-game.nds
 ~/sm64ds-vr/src/port/x86/launcher/add-to-steam.sh
 ```
@@ -63,7 +66,6 @@ The bottom row of the keyboard changes how a level looks:
 
 ## Known limits
 
-- Chat and the counters on the panel move at the game's own 30 steps a second
 - From the launcher, the Windows shortcut, the file association and the F6 key do nothing here
 - Mods that are Windows programs are translated too. The six tried so far load and run; one made for another version of the game does not, just as on Windows
 

@@ -8,6 +8,7 @@
 #include "run.h"
 #include "hooks.h"
 #include "host_x86.h"
+#include "moves.h"
 #include "xr.h"
 
 #define A(k) L32(c->esp + 4 + 4 * (u32)(k))                 /* a function's arguments, before it is called on */
@@ -348,6 +349,24 @@ static i32 high(i32 a, i32 b) { return a > b ? a : b; }
 static i32 fade256(i32 v) { return high(0, low(v, 4096)); }
 #define AWAY(call) (win_leave(), r_ = (u32)(call), win_enter(), r_)          /* the others go on while the host works */
 
+/* What shakes the game's camera is felt in both hands, as hard as it shakes: a ground pound, a hard landing, something big that comes down. */
+void HOOK_shake(Cpu *c)
+{
+    const u32 now = c->ecx + 0x134;
+    const i32 was = (i32)L32(now);
+    ORIG_shake(c);
+    if (vr() && (i32)L32(now) > was) xr_shake(0.8f * (float)(i32)L32(now) / 0xC000, 0.15f);
+}
+/* once a tick: a blow. Not the breath that runs out under water, which goes in small steps. */
+static void hurt_feel(void)
+{
+    static i32 was;
+    const u32 me = L8(AT_me);
+    const i32 now = me < 16 ? (i16)L16(AT_health + 2 * me) : 0;
+    if (was - now >= 0x100) xr_shake(0.7f, 0.2f);
+    was = now;
+}
+
 /* Where the player's own Mario stands in the picture that comes, for the ways to see a level that go round him. */
 static void mario_put(void)
 {
@@ -356,6 +375,7 @@ static void mario_put(void)
     if (!body) { there = 0; return; }
     float f[3];
     if (!g_between) {
+        hurt_feel();
         float p[3], d = 0;
         for (u32 k = 0; k < 3; ++k) p[k] = (float)(i32)L32(body + 0x5C + 4 * k) / 32768.0f;
         memcpy(at[0], at[1], sizeof at[0]);
@@ -447,15 +467,62 @@ void HOOK_card_fade(Cpu *c) { MINE(card_fade) if (g_kept) { g_card.fade = fade25
 void HOOK_card_fade256(Cpu *c) { MINE(card_fade256) if (g_kept) { g_card.fade = fade256((i32)A(0)); g_card.white = A(1) != 0; } BACKTO(0); }
 void HOOK_card_mask(Cpu *c) { MINE(card_mask) if (g_kept) { g_card.mask = A(0); g_card.mask_stride = (i32)A(1); g_card.shown3d = A(2) != 0; g_card.clear = A(3) != 0; } BACKTO(0); }
 void HOOK_card_fade_recorded(Cpu *c) { MINE(card_fade_recorded) BACKTO(g_kept && g_card.fade > 0); }
-/* what the PC's card does to the 2D between two ticks: in the headset the 2D is a panel of its own and steps with the ticks */
+/* what the PC's card does to the 2D between two ticks (moves.h); not its veil: a wipe is around the player, or dark (level) */
 void HOOK_card_veil(Cpu *c) { MINE(card_veil) BACKTO(0); }
-void HOOK_card_slide(Cpu *c) { MINE(card_slide) BACKTO(0); }
+static void boxes(i32 (*to)[4], u32 at, int n) { memcpy(to, AT(at), 16 * (size_t)n); }
+void HOOK_card_slide(Cpu *c)                    /* how many (-1: none), boxes, right, down */
+{
+    MINE(card_slide)
+    const int n = A(1) && (i32)A(0) > 0 ? low((i32)A(0), 7) : 0;
+    if (n) boxes(vr_moves.hud, A(1), n);
+    for (int i = 0; i < n; ++i) { vr_moves.to[i][0] = (i32)L32(A(2) + 4 * (u32)i); vr_moves.to[i][1] = (i32)L32(A(3) + 4 * (u32)i); }
+    vr_moves.slide = n;
+    BACKTO(0);
+}
 void HOOK_card_shot(Cpu *c) { MINE(card_shot) BACKTO(0); }
-void HOOK_between_cut(Cpu *c) { MINE(between_cut) BACKTO(0); }
-void HOOK_between_glide(Cpu *c) { MINE(between_glide) BACKTO(0); }
-void HOOK_between_scroll(Cpu *c) { MINE(between_scroll) BACKTO(0); }
+void HOOK_between_cut(Cpu *c)                   /* the text box, what is open of it */
+{
+    MINE(between_cut)
+    vr_moves.cut = A(0) && A(1);
+    if (vr_moves.cut) { boxes(&vr_moves.outer, A(0), 1); boxes(&vr_moves.inner, A(1), 1); }
+    BACKTO(0);
+}
+void HOOK_between_closing(Cpu *c) { MINE(between_closing) vr_moves.closing = A(0) != 0; BACKTO(0); }
+void HOOK_between_glide(Cpu *c)                 /* how many, boxes, zones, right, down, bands or 0 */
+{
+    MINE(between_glide)
+    const int n = A(1) && A(2) && A(3) && A(4) && (i32)A(0) > 0 ? low((i32)A(0), 3) : 0;
+    if (n) { boxes(vr_moves.rect, A(1), n); boxes(vr_moves.zone, A(2), n); }
+    for (int i = 0; i < n; ++i) {
+        const u32 k = 4 * (u32)i;
+        vr_moves.by[i][0] = (i32)L32(A(3) + k); vr_moves.by[i][1] = (i32)L32(A(4) + k); vr_moves.band[i] = A(5) ? (i32)L32(A(5) + k) : 0;
+    }
+    vr_moves.glide = n;
+    BACKTO(0);
+}
+void HOOK_between_scroll(Cpu *c)                /* box, how far down */
+{
+    MINE(between_scroll)
+    vr_moves.scroll = A(0) ? high(0, (i32)A(1)) : 0;
+    if (vr_moves.scroll) boxes(&vr_moves.lines, A(0), 1);
+    BACKTO(0);
+}
 void HOOK_between_veil(Cpu *c) { MINE(between_veil) BACKTO(0); }
-void HOOK_between_patch(Cpu *c) { MINE(between_patch) BACKTO(0); }
+void HOOK_between_patch(Cpu *c)                 /* box, pixels, stride */
+{
+    MINE(between_patch)
+    vr_moves.patch = 0;
+    if (!A(0) || !A(1)) BACKTO(0);
+    boxes(&vr_moves.piece, A(0), 1);
+    const i32 *r = vr_moves.piece, w = r[2] - r[0], h = r[3] - r[1], stride = (i32)A(2);
+    if (w < 1 || h < 1 || w > stride || w > 4096 || h > 4096) BACKTO(0);
+    static i32 have;
+    if (have < w * h) { free(vr_moves.px); vr_moves.px = malloc(4 * (size_t)w * (size_t)h); have = vr_moves.px ? w * h : 0; }
+    if (!have) BACKTO(0);
+    for (i32 y = 0; y < h; ++y) memcpy(vr_moves.px + y * w, AT(A(1) + 4 * (u32)(y * stride)), 4 * (size_t)w);
+    vr_moves.patch = 1;
+    BACKTO(0);
+}
 void HOOK_between_fade(Cpu *c) { MINE(between_fade) g_in_on = 1; g_in_fade = fade256((i32)A(0) * 256); g_in_white = A(1) != 0; BACKTO(0); }
 void HOOK_between_fade256(Cpu *c) { MINE(between_fade256) g_in_on = 1; g_in_fade = fade256((i32)A(0)); g_in_white = A(1) != 0; BACKTO(0); }
 void HOOK_between_fade_off(Cpu *c) { MINE(between_fade_off) g_in_on = 0; BACKTO(0); }

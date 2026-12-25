@@ -12,6 +12,7 @@
 
 #include "gx_vk.h"
 #include "host.h"
+#include "moves.h"
 #include "testaid.h"
 #include "vr.h"
 #include "vr_view.h"
@@ -43,7 +44,7 @@ enum { ROW = 5 };
 static int g_row[ROW] = {-1, -1, -1, -1, -1}, g_nrow;               /* g_lock */
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;          /* holds, last, g_shown, g_done, g_flat_since */
 static uint64_t g_done, g_flat_since;
-static int g_kept_w, g_kept_h, g_over_fade = -1;
+static int g_kept_w, g_kept_h;
 static float g_head[3];            /* g_lock */
 VrWish vr_wish = {VR_RIDE, 0, 0, 100};
 static float g_feet[3]; static int g_mario;
@@ -152,7 +153,11 @@ u32 w2c_port_vr_scene(P *p, u32 frame, u32 at)
     return 1;
 }
 
-static uint32_t *g_test_over;
+static const uint32_t *g_test_over;
+/* The 2D of a tick's picture, and of one between two ticks if it has one of its own. It goes to the headset when its picture is put up. */
+typedef struct { uint32_t *px; int have, w, h, fade, left; unsigned id; } Over;
+static Over g_over[2], *g_goes[3];       /* g_goes: with gpu_compose's targets */
+static unsigned g_overs;
 static uint32_t faded(uint32_t c, int fade, int white)
 {
     uint32_t out = 0xFF000000u;
@@ -206,35 +211,67 @@ static void text(int which, uint32_t *px, int w, int h)
         }
 }
 
-/* The 2D of a picture, to the headset: once a tick, and again only when the fade moves. Colours are multiplied by their
-   alpha. Returns what is left of the fade for the 3D: all of it, or nothing if the mask keeps it to a part of the
-   picture; -1: not possible. */
-static int over(u32 fb, int stride, int w, int h, int fade, int white)
+/* the first rows of the last two ticks, for a meter that comes back over the edge (moves.h) */
+static const uint32_t *before(const uint32_t *from, int stride, int w, int h, int between)
 {
-    if (w <= 0 || h <= 0 || stride < w || w > 4096 || h > 4096 || !mem_ok(fb, 4ull * (u32)stride * (u32)h)) return -1;
-    if (g_mask.at && (g_mask.stride < w || !mem_ok(g_mask.at, (uint64_t)(u32)g_mask.stride * (u32)h))) return -1;
-    static uint32_t *px;
-    static int have;
-    if (have < w * h) { free(px); px = malloc(4u * (size_t)w * (size_t)h); have = w * h; }
+    static struct { uint32_t *px; int have, w, h; uint64_t t; } top[2];
+    static int now;
+    const int n = h / 8;
+    if (!between) {
+        now ^= 1;
+        if (top[now].have < w * n) { free(top[now].px); top[now].px = malloc(4 * (size_t)w * (size_t)n); top[now].have = top[now].px ? w * n : 0; }
+        if (!top[now].px) return NULL;
+        for (int y = 0; y < n; ++y) memcpy(top[now].px + y * w, from + y * stride, 4 * (size_t)w);
+        top[now].w = w; top[now].h = h; top[now].t = host_clock_ns(0);
+    }
+    return top[!now].px && top[!now].w == w && top[!now].h == h && host_clock_ns(0) - top[!now].t < 150000000ull ? top[!now].px : NULL;
+}
+
+/* The 2D of a picture, into o. Colours are multiplied by their alpha. o->left is what is left of the fade for the 3D: all of it, or
+   nothing if the mask keeps it to a part of the picture. 0: not possible. */
+static int over(Over *o, u32 fb, int stride, int w, int h, int fade, int white, int between)
+{
+    if (w <= 0 || h <= 0 || stride < w || w > 4096 || h > 4096 || !mem_ok(fb, 4ull * (u32)stride * (u32)h)) return 0;
+    if (g_mask.at && (g_mask.stride < w || !mem_ok(g_mask.at, (uint64_t)(u32)g_mask.stride * (u32)h))) return 0;
+    if (o->have < w * h) { free(o->px); o->px = malloc(4u * (size_t)w * (size_t)h); o->have = w * h; }
+    uint32_t *px = o->px;
     if (!px) host_fatal("out of memory");
-    const uint32_t *from = (const uint32_t *)(const void *)mem_at(fb, 4);
+    const uint32_t *from = (const uint32_t *)(const void *)mem_at(fb, 4), *top = before(from, stride, w, h, between);
     const uint8_t *mask = g_mask.at && fade ? mem_at(g_mask.at, 1) : NULL;
+    int mstride = g_mask.stride;
+    if (moves_any(&vr_moves, between, fade)) {
+        static uint32_t *moved;                 /* the pixels, and the mask after them */
+        static int room;
+        if (room < w * h) { free(moved); moved = malloc(5u * (size_t)w * (size_t)h); room = w * h; }
+        if (!moved) host_fatal("out of memory");
+        uint8_t *m = (uint8_t *)(moved + w * h);
+        for (int y = 0; y < h; ++y) {
+            memcpy(moved + y * w, from + y * stride, 4u * (size_t)w);
+            if (mask) memcpy(m + y * w, mask + y * mstride, (size_t)w);
+        }
+        moves_do(&vr_moves, between, fade, moved, mask ? m : NULL, w, h, top);
+        from = moved;
+        stride = w;
+        if (mask) { mask = m; mstride = w; }
+    }
     int part = 0;
     if (mask) {                    /* over all of the picture it is a fade like any other */
-        for (int y = 0; y < h; y += 8) for (int x = 0; x < w; x += 8) part += !(mask[y * g_mask.stride + x] & g_mask.code);
+        for (int y = 0; y < h; y += 8) for (int x = 0; x < w; x += 8) part += !(mask[y * mstride + x] & g_mask.code);
         part = part * 64 > w * h / 50;
     }
     const uint32_t a = (uint32_t)(fade * 255 >> 12), dim = a << 24 | (white ? a * 0x010101u : 0);
     for (int y = 0; y < h; ++y, from += stride) {
-        const uint8_t *m = mask ? mask + y * g_mask.stride : NULL;
+        const uint8_t *m = mask ? mask + y * mstride : NULL;
         for (int x = 0; x < w; ++x)
             px[y * w + x] = from[x] >> 24 == 0xFF ? fade && (!m || m[x] & 4) ? faded(from[x], fade, white) : from[x] : part && m[x] & g_mask.code ? dim : 0;
     }
     text(0, px, w, h);
     text(1, px, w, h);
-    if (xr_on()) xr_overlay(px, w, h);
-    else g_test_over = px;
-    return part ? 0 : fade;
+    o->w = w; o->h = h;
+    o->fade = fade | white << 16;
+    o->left = part ? 0 : fade;
+    o->id = ++g_overs;
+    return 1;
 }
 
 int vr_eyes(float clip[GX_CLIP], VrRig *rig, const VrPicture *p, float rush, uint32_t w, uint32_t h)
@@ -310,10 +347,12 @@ int vr_waiting(void)
     return n;
 }
 
-static u32 show(int i, const int32_t dst[4])
+static u32 show(int i, const Over *o, const int32_t dst[4])
 {
     if (i < 0) return (u32)-1;
-    static unsigned serial;
+    static unsigned serial, sent;
+    if (!xr_on()) g_test_over = o->px;
+    else if (o->id != sent && xr_overlay(o->px, o->w, o->h, serial + 1)) sent = o->id;
     const uint64_t t0 = host_clock_ns(0);
     pthread_mutex_lock(&g_lock);
     while (xr_on() && g_nrow == ROW && host_clock_ns(0) - t0 < 50000000ull) {      /* full: until the next refresh takes one */
@@ -340,12 +379,10 @@ u32 w2c_port_gpu_present(P *p, u32 at)
     if (!mem_ok(at, sizeof c) || g_new < 0 || !g_slot[g_new].p.scene) return (u32)-1;
     memcpy(&c, mem_at(at, sizeof c), sizeof c);
     c.fade = clamp_fade(c.fade);
-    const int left = over(c.fb, c.stride, c.w, c.h, c.fade, c.white != 0);
-    if (left < 0) return (u32)-1;
-    g_over_fade = -1;
-    g_slot[g_new].p.fade = (float)left / 4096.0f;
+    if (!over(&g_over[0], c.fb, c.stride, c.w, c.h, c.fade, c.white != 0, 0)) return (u32)-1;
+    g_slot[g_new].p.fade = (float)g_over[0].left / 4096.0f;
     g_slot[g_new].p.white = c.white != 0;
-    return show(g_new, c.dst);
+    return show(g_new, &g_over[0], c.dst);
 }
 
 u32 w2c_port_gpu_compose(P *p, u32 at)
@@ -356,13 +393,14 @@ u32 w2c_port_gpu_compose(P *p, u32 at)
     memcpy(&c, mem_at(at, sizeof c), sizeof c);
     if (c.slot < 1 || c.slot > 2) return 0;
     c.fade = clamp_fade(c.fade);
-    const int white = c.white != 0;
-    static int left;
-    if (c.slot == 1 || g_over_fade != (c.fade | white << 16)) {
-        if ((left = over(c.fb, c.stride, c.w, c.h, c.fade, white)) < 0) return 0;
-        g_over_fade = c.fade | white << 16;
-    }
-    g_slot[g_new].p.fade = (float)left / 4096.0f;
+    const int white = c.white != 0, between = c.slot == 2;
+    static int slid;                             /* the tick's own has pieces on their way, which are elsewhere between */
+    if (!between) slid = vr_moves.slide;
+    Over *o = &g_over[between];
+    if (!between || slid || moves_any(&vr_moves, 1, c.fade) || g_over[0].fade != (c.fade | white << 16)) { if (!over(o, c.fb, c.stride, c.w, c.h, c.fade, white, between)) return 0; }
+    else o = &g_over[0];
+    g_goes[c.slot] = o;
+    g_slot[g_new].p.fade = (float)o->left / 4096.0f;
     g_slot[g_new].p.white = white;
     pthread_mutex_lock(&g_lock);
     hold(&g_held[c.slot], g_new);
@@ -376,7 +414,7 @@ u32 w2c_port_gpu_show(P *p, u32 at)
     Show s;
     if (!mem_ok(at, sizeof s)) return (u32)-1;
     memcpy(&s, mem_at(at, sizeof s), sizeof s);
-    return s.slot == 1 || s.slot == 2 ? show(g_held[s.slot], s.dst) : (u32)-1;
+    return (s.slot == 1 || s.slot == 2) && g_goes[s.slot] ? show(g_held[s.slot], g_goes[s.slot], s.dst) : (u32)-1;
 }
 
 /* The kept picture as an ordinary one: hal/gpu_raster.cpp, cp_combine, the brightness mask's take, cp_fade. */

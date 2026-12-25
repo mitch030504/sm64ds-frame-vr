@@ -9,6 +9,7 @@ typedef struct {
     VkPhysicalDevice phys;
     VkDevice dev;
     uint32_t family;
+    int density;                                    /* the chip can draw parts of a picture with fewer points (GxTarget.density) */
     VkQueue queue;
 } GxDevice;
 extern GxDevice g_vk;
@@ -45,6 +46,7 @@ typedef struct {
                                                        to every pixel and what to multiply it with first; how dark the edges are, 2 over width and height, -;
                                                        a ball in the game camera's space: only what is in it is drawn, without the sky; its size 0: everything */
     int frame;                                      /* 0..GX_FRAMES-1: which of the caller's frames in flight this is */
+    VkImageView density;                            /* fragment density map for the whole picture, or none */
 } GxTarget;
 #define GX_FRAMES 4
 void gx_scene_draw(GxScene *s, VkCommandBuffer cb, const GxTarget *t);

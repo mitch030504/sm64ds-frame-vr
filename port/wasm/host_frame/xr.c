@@ -42,7 +42,8 @@
     X(xrSuggestInteractionProfileBindings) X(xrAttachSessionActionSets) X(xrSyncActions) X(xrGetActionStateBoolean) \
     X(xrGetActionStateFloat) X(xrGetActionStateVector2f) X(xrGetActionStatePose) X(xrApplyHapticFeedback) \
     X(xrGetVulkanGraphicsRequirements2KHR) X(xrCreateVulkanInstanceKHR) X(xrGetVulkanGraphicsDevice2KHR) X(xrCreateVulkanDeviceKHR)
-#define OPTIONAL_FUNCTIONS(X) X(xrEnumerateDisplayRefreshRatesFB) X(xrRequestDisplayRefreshRateFB) X(xrGetDisplayRefreshRateFB)
+#define OPTIONAL_FUNCTIONS(X) X(xrEnumerateDisplayRefreshRatesFB) X(xrRequestDisplayRefreshRateFB) X(xrGetDisplayRefreshRateFB) \
+    X(xrCreateFoveationProfileFB) X(xrUpdateSwapchainFB) X(xrGetFoveationEyeTrackedStateMETA)
 #define DECLARE(f) static PFN_##f f;
 FUNCTIONS(DECLARE) INSTANCE_FUNCTIONS(DECLARE) OPTIONAL_FUNCTIONS(DECLARE)
 static PFN_xrGetInstanceProcAddr get_proc;
@@ -223,22 +224,27 @@ static void chain_free(Chain *c)
     memset(c, 0, sizeof *c);
 }
 
-static int chain_make(Chain *c, uint32_t w, uint32_t h, uint32_t layers, VkFormat f, XrSwapchainUsageFlags use)
+/* maps: room for one density map an image, or NULL */
+static int chain_make_maps(Chain *c, uint32_t w, uint32_t h, uint32_t layers, VkFormat f, XrSwapchainUsageFlags use, XrSwapchainImageFoveationVulkanFB *maps, uint32_t room)
 {
     memset(c, 0, sizeof *c);
     XrSwapchainCreateInfo ci = {XR_TYPE_SWAPCHAIN_CREATE_INFO, .usageFlags = use, .format = f, .sampleCount = 1, .width = w, .height = h,
                                 .faceCount = 1, .arraySize = layers, .mipCount = 1};
+    XrSwapchainCreateInfoFoveationFB fi = {XR_TYPE_SWAPCHAIN_CREATE_INFO_FOVEATION_FB, .flags = XR_SWAPCHAIN_CREATE_FOVEATION_FRAGMENT_DENSITY_MAP_BIT_FB};
+    if (maps) ci.next = &fi;
     gx_vk_lock();                                      /* the runtime uses the queue in all three */
     XrResult r = xrCreateSwapchain(g_session, &ci, &c->sc);
     if (XR_SUCCEEDED(r)) r = xrEnumerateSwapchainImages(c->sc, 0, &c->n, NULL);
     c->img = calloc(c->n + 1, sizeof *c->img);
     for (uint32_t i = 0; i < c->n; ++i) c->img[i].type = XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR;
+    for (uint32_t i = 0; maps && i < c->n && i < room; ++i) { maps[i] = (XrSwapchainImageFoveationVulkanFB){XR_TYPE_SWAPCHAIN_IMAGE_FOVEATION_VULKAN_FB}; c->img[i].next = &maps[i]; }
     if (XR_SUCCEEDED(r)) r = xrEnumerateSwapchainImages(c->sc, c->n, &c->n, (XrSwapchainImageBaseHeader *)c->img);
     gx_vk_unlock();
     if (!ok_(r, "xrCreateSwapchain")) { chain_free(c); return 0; }
     c->w = w; c->h = h; c->layers = layers;
     return 1;
 }
+static int chain_make(Chain *c, uint32_t w, uint32_t h, uint32_t layers, VkFormat f, XrSwapchainUsageFlags use) { return chain_make_maps(c, w, h, layers, f, use, NULL, 0); }
 
 static VkImage chain_take(Chain *c)
 {
@@ -303,21 +309,22 @@ static void frame_send(void)
 }
 
 /* ------------------------------------------------------------------- the module's pictures */
-typedef struct { GxBuffer buf; int w, h, dst[4], state, frame, over; } Shot;
+typedef struct { GxBuffer buf; int w, h, dst[4], state, frame, over; unsigned serial; } Shot;    /* serial: the panel's goes up with this picture (vr.h) */
 enum { S_FREE, S_FILL, S_READY, S_GPU };
-static Shot g_shot[2 * (GX_FRAMES + 3)];
+static Shot g_shot[2 * (GX_FRAMES + 3) + 6];       /* the panel has one for every picture that waits */
 static Chain g_screen, g_over, g_dot;
 static int g_screen_dst[4], g_over_dst[4];           /* the second under g_lock */
 
-static void shot_put(const uint8_t *row0, int64_t stride, int w, int h, const int *dst, int over)
+static int shot_put(const uint8_t *row0, int64_t stride, int w, int h, const int *dst, int over, unsigned serial)
 {
     Shot *s = NULL;
     pthread_mutex_lock(&g_lock);
     for (size_t i = 0; i < sizeof g_shot / sizeof *g_shot; ++i)
-        if ((g_shot[i].state == S_READY && g_shot[i].over == over) || (!s && g_shot[i].state == S_FREE)) s = &g_shot[i];   /* one never shown is out of date */
+        if ((!over && g_shot[i].state == S_READY && !g_shot[i].over) || (!s && g_shot[i].state == S_FREE)) s = &g_shot[i];   /* one never shown is out of date */
+    for (size_t i = 0; !s && i < sizeof g_shot / sizeof *g_shot; ++i) if (over && g_shot[i].state == S_READY && g_shot[i].over) s = &g_shot[i];
     if (s) s->state = S_FILL;
     pthread_mutex_unlock(&g_lock);
-    if (!s) return;
+    if (!s) return 0;
     const VkDeviceSize need = 4ull * (uint32_t)w * (uint32_t)h;
     if (s->buf.size < need) {
         gx_buffer_free(&s->buf);
@@ -327,13 +334,15 @@ static void shot_put(const uint8_t *row0, int64_t stride, int w, int h, const in
     s->w = w;
     s->h = h;
     s->over = over;
+    s->serial = serial;
     if (dst) memcpy(s->dst, dst, sizeof s->dst);
     pthread_mutex_lock(&g_lock);
     s->state = S_READY;
     pthread_mutex_unlock(&g_lock);
+    return 1;
 }
-void xr_picture(const uint8_t *row0, int64_t stride, int w, int h, const int dst[4]) { shot_put(row0, stride, w, h, dst, 0); }
-void xr_overlay(const uint32_t *px, int w, int h) { shot_put((const uint8_t *)px, 4 * (int64_t)w, w, h, NULL, 1); }
+void xr_picture(const uint8_t *row0, int64_t stride, int w, int h, const int dst[4]) { shot_put(row0, stride, w, h, dst, 0, 0); }
+int xr_overlay(const uint32_t *px, int w, int h, unsigned serial) { return shot_put((const uint8_t *)px, 4 * (int64_t)w, w, h, NULL, 1, serial); }
 void xr_overlay_at(const int32_t dst[4])
 {
     pthread_mutex_lock(&g_lock);
@@ -349,12 +358,18 @@ static void copy_to(VkCommandBuffer cb, VkBuffer from, VkImage to, uint32_t w, u
     gx_barrier(cb, to, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 }
 
-/* the newest picture onto the screen, or the newest 2D onto the panel, if there is one it doesn't show yet */
-static void shot_take(VkCommandBuffer cb, Chain *c, int over, int *took)
+/* the newest picture onto the screen, or the 2D of picture `serial` onto the panel, if there is one it doesn't show yet */
+static void shot_take(VkCommandBuffer cb, Chain *c, int over, unsigned serial, int *took)
 {
     Shot *s = NULL;
     pthread_mutex_lock(&g_lock);
-    for (size_t i = 0; i < sizeof g_shot / sizeof *g_shot; ++i) if (g_shot[i].state == S_READY && g_shot[i].over == over) s = &g_shot[i];
+    for (size_t i = 0; i < sizeof g_shot / sizeof *g_shot; ++i) {
+        Shot *o = &g_shot[i];
+        if (o->state != S_READY || o->over != over || (over && (int)(o->serial - serial) > 0)) continue;
+        if (s && (int)(o->serial - s->serial) <= 0) { o->state = S_FREE; continue; }
+        if (s) s->state = S_FREE;
+        s = o;
+    }
     if (s) { s->state = S_GPU; s->frame = g_at; }
     pthread_mutex_unlock(&g_lock);
     if (!s) return;
@@ -377,10 +392,16 @@ static void shot_take(VkCommandBuffer cb, Chain *c, int over, int *took)
 /* The game's colours are blended as they are, not as light: the chip draws through a view that knows of no sRGB. */
 #define EYE_FORMAT VK_FORMAT_B8G8R8A8_UNORM
 #define EYE_SAMPLES VK_SAMPLE_COUNT_4_BIT
-typedef struct { Chain c; VkImageView view[8]; GxImage soft, depth; } Eyes;
+typedef struct { Chain c; VkImageView view[8], map[8]; GxImage soft, depth; } Eyes;
 static Eyes g_eyes, g_cinema;      /* what is around the player; the screen with depth */
 
-/* A busy place gets fewer points instead of missed pictures: down at once, up again when there is plenty of time left. */
+/* Full sharpness where the player looks, less towards the edges. The runtime keeps the maps, from the headset's eye tracking if it may. */
+static int g_can_fov, g_can_gaze, g_tight;
+static XrFoveationProfileFB g_fov[2];                       /* the usual one, and with coarser edges: g_tight */
+#define FOV_SIZE 1.25f                                      /* so the middle has more points than the display: it is spread there by the lenses */
+
+/* A busy place gets fewer points instead of missed pictures: down at once, up again when there is plenty of time left. First at the edges;
+   the whole picture last, as the maps are for its full size: the sharp part is off then. */
 static float g_scale = 1;
 static uint32_t eye_size(uint32_t full) { return (uint32_t)((float)full * g_scale) & ~7u; }
 static void scale_keep(double ms, double period)
@@ -389,7 +410,15 @@ static void scale_keep(double ms, double period)
     static int calm;
     if (ms <= 0) return;
     mean = mean ? mean + (ms - mean) * 0.2 : ms;
-    if (mean > 0.72 * period) {
+    if (g_fov[0] && mean > 0.72 * period && !g_tight) {
+        g_tight = 1;
+        mean = 0.4 * period;
+        calm = 0;
+    } else if (g_tight && g_scale == 1) {
+        if (mean > 0.72 * period) { g_scale = 0.9f; mean = 0.6 * period; }
+        calm = mean < 0.4 * period ? calm + 1 : 0;
+        if (calm > 1200) g_tight = calm = 0;
+    } else if (mean > 0.72 * period) {
         g_scale = fmaxf(0.6f, g_scale * (float)sqrt(0.62 * period / mean));
         mean = 0.62 * period;
         calm = 0;
@@ -397,14 +426,48 @@ static void scale_keep(double ms, double period)
     else if (++calm > 120 && g_scale < 1) { g_scale = fminf(1, g_scale + 0.05f); calm = 60; }
 }
 
+static void fov_make(void)
+{
+    if (!g_can_fov || !g_vk.density || !xrCreateFoveationProfileFB || !xrUpdateSwapchainFB) return;
+    XrSystemFoveationEyeTrackedPropertiesMETA gp = {XR_TYPE_SYSTEM_FOVEATION_EYE_TRACKED_PROPERTIES_META};
+    XrSystemProperties sp = {XR_TYPE_SYSTEM_PROPERTIES, .next = &gp};
+    if (g_can_gaze && (XR_FAILED(xrGetSystemProperties(g_inst_xr, g_sys, &sp)) || !gp.supportsFoveationEyeTracked)) g_can_gaze = 0;
+    const char *e = getenv("SM64_HOST_XR_FOV");         /* a test aid: 0 none */
+    if (e && *e == '0') return;
+    XrFoveationEyeTrackedProfileCreateInfoMETA gi = {XR_TYPE_FOVEATION_EYE_TRACKED_PROFILE_CREATE_INFO_META};
+    XrFoveationLevelProfileCreateInfoFB li = {XR_TYPE_FOVEATION_LEVEL_PROFILE_CREATE_INFO_FB, .next = g_can_gaze ? &gi : NULL};
+    XrFoveationProfileCreateInfoFB pi = {XR_TYPE_FOVEATION_PROFILE_CREATE_INFO_FB, .next = &li};
+    for (int i = 1; i >= 0; --i) {
+        li.level = i ? XR_FOVEATION_LEVEL_HIGH_FB : XR_FOVEATION_LEVEL_MEDIUM_FB;
+        if (!OK(xrCreateFoveationProfileFB(g_session, &pi, &g_fov[i]))) { g_fov[0] = XR_NULL_HANDLE; return; }
+    }
+}
+
 static int eyes_make(Eyes *e, uint32_t w, uint32_t h)
 {
-    if (!chain_make(&e->c, w, h, 2, VK_FORMAT_B8G8R8A8_SRGB, XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT)) return 0;
+    const XrSwapchainUsageFlags use = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    XrSwapchainImageFoveationVulkanFB maps[8] = {{XR_TYPE_SWAPCHAIN_IMAGE_FOVEATION_VULKAN_FB}};
+    int sharp = 0;
+    if (e == &g_eyes && g_fov[0]) {
+        const uint32_t fw = (uint32_t)((float)w * FOV_SIZE) & ~7u, fh = (uint32_t)((float)h * FOV_SIZE) & ~7u;
+        sharp = chain_make_maps(&e->c, fw, fh, 2, VK_FORMAT_B8G8R8A8_SRGB, use, maps, 8);
+        for (uint32_t i = 0; sharp && i < e->c.n && i < 8; ++i) sharp = maps[i].image != VK_NULL_HANDLE;
+        if (sharp) { w = fw; h = fh; } else { chain_free(&e->c); g_fov[0] = XR_NULL_HANDLE; }
+    }
+    if (!e->c.sc && !chain_make(&e->c, w, h, 2, VK_FORMAT_B8G8R8A8_SRGB, use)) return 0;
     if (e->c.n > sizeof e->view / sizeof *e->view) return 0;
     for (uint32_t i = 0; i < e->c.n; ++i) {
         VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = e->c.img[i].image, .viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY,
                                     .format = EYE_FORMAT, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 2}};
         if (vkCreateImageView(g_vk.dev, &vi, NULL, &e->view[i])) return 0;
+        if (!sharp) continue;
+        vi.image = maps[i].image;
+        vi.format = VK_FORMAT_R8G8_UNORM;
+        if (vkCreateImageView(g_vk.dev, &vi, NULL, &e->map[i])) return 0;
+    }
+    if (e == &g_eyes) {
+        if (e->map[0]) host_log("[xr] sharpest where you look: maps of %ux%u, %s\n", maps[0].width, maps[0].height, g_can_gaze ? "with the eyes" : "always the middle");
+        else host_log("[xr] sharp everywhere\n");
     }
     gx_image(&e->soft, w, h, 1, 2, EYE_FORMAT, EYE_SAMPLES, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     gx_image(&e->depth, w, h, 1, 2, GX_DEPTH, EYE_SAMPLES, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
@@ -418,12 +481,23 @@ static int eyes_draw(VkCommandBuffer cb, Eyes *e, GxScene *scene, const float *c
     const VkImage img = chain_take(&e->c);
     if (!img) return 0;
     const VkImageView to = e->view[e->c.at];
+    if (e->map[e->c.at]) {
+        XrSwapchainStateFoveationFB sf = {XR_TYPE_SWAPCHAIN_STATE_FOVEATION_FB, .profile = g_fov[g_tight]};
+        gx_vk_lock();
+        const XrResult r = xrUpdateSwapchainFB(e->c.sc, (XrSwapchainStateBaseHeaderFB *)&sf);
+        gx_vk_unlock();
+        ok_(r, "xrUpdateSwapchainFB");
+        static int seen;
+        XrFoveationEyeTrackedStateMETA st = {XR_TYPE_FOVEATION_EYE_TRACKED_STATE_META};
+        if (g_can_gaze && !seen && xrGetFoveationEyeTrackedStateMETA && XR_SUCCEEDED(xrGetFoveationEyeTrackedStateMETA(g_session, &st)) &&
+            st.flags & XR_FOVEATION_EYE_TRACKED_STATE_VALID_BIT_META) { seen = 1; host_log("[xr] it follows the eyes\n"); }
+    }
     gx_barrier(cb, img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     if (scene) {
         gx_barrier(cb, e->soft.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         gx_barrier(cb, e->depth.img, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         const GxTarget t = {.colour = e->soft.view, .resolve = to, .depth = e->depth.view, .format = EYE_FORMAT, .samples = EYE_SAMPLES,
-                            .w = e == &g_eyes ? eye_size(e->c.w) : e->c.w, .h = e == &g_eyes ? eye_size(e->c.h) : e->c.h, .views = 2, .clip = clip, .frame = g_at};
+                            .w = e == &g_eyes ? eye_size(e->c.w) : e->c.w, .h = e == &g_eyes ? eye_size(e->c.h) : e->c.h, .views = 2, .clip = clip, .frame = g_at, .density = e->map[e->c.at]};
         gx_scene_draw(scene, cb, &t);
         return 1;
     }
@@ -471,7 +545,7 @@ static const struct { const char *name, *path; } g_flt[F_N] = {
     {"left_trigger", "/user/hand/left/input/trigger/value"}, {"right_trigger", "/user/hand/right/input/trigger/value"},
     {"left_grip", "/user/hand/left/input/squeeze/value"}, {"right_grip", "/user/hand/right/input/squeeze/value"}};
 static XrActionSet g_set;
-static XrAction g_abtn[B_N], g_aflt[F_N], g_astick[2], g_aaim, g_ahaptic;
+static XrAction g_abtn[B_N], g_aflt[F_N], g_astick[2], g_aaim, g_ahaptic, g_ashake;
 static XrSpace g_aim;
 static XrPath g_right;
 
@@ -499,6 +573,8 @@ static int actions_make(void)
     BIND(g_astick[1] = action("right_stick", XR_ACTION_TYPE_VECTOR2F_INPUT), "/user/hand/right/input/thumbstick");
     BIND(g_aaim = action("pointer", XR_ACTION_TYPE_POSE_INPUT), "/user/hand/right/input/aim/pose");
     BIND(g_ahaptic = action("rumble", XR_ACTION_TYPE_VIBRATION_OUTPUT), "/user/hand/right/output/haptic");
+    BIND(g_ashake = action("shake", XR_ACTION_TYPE_VIBRATION_OUTPUT), "/user/hand/right/output/haptic");
+    BIND(g_ashake, "/user/hand/left/output/haptic");
     XrInteractionProfileSuggestedBinding sb = {XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING,
         .interactionProfile = path_of("/interaction_profiles/valve/frame_controller_valve"), .countSuggestedBindings = n, .suggestedBindings = b};
     if (!OK(xrSuggestInteractionProfileBindings(g_inst_xr, &sb))) return 0;
@@ -532,11 +608,19 @@ static XrVector2f stick(XrAction a, int *on)
     *on = 1;
     return s.currentState;
 }
-static void rumble(float strength, double seconds)
+static void vibrate(XrAction a, float strength, double seconds)
 {
     XrHapticVibration v = {XR_TYPE_HAPTIC_VIBRATION, .duration = (XrDuration)(seconds * 1e9), .frequency = XR_FREQUENCY_UNSPECIFIED, .amplitude = strength};
-    XrHapticActionInfo hi = {XR_TYPE_HAPTIC_ACTION_INFO, .action = g_ahaptic};
+    XrHapticActionInfo hi = {XR_TYPE_HAPTIC_ACTION_INFO, .action = a};
     xrApplyHapticFeedback(g_session, &hi, (const XrHapticBaseHeader *)&v);
+}
+static void rumble(float strength, double seconds) { vibrate(g_ahaptic, strength, seconds); }
+static float g_shake[2];               /* g_lock */
+void xr_shake(float strength, float seconds)
+{
+    pthread_mutex_lock(&g_lock);
+    if (strength > g_shake[0]) { g_shake[0] = fminf(strength, 1); g_shake[1] = seconds; }
+    pthread_mutex_unlock(&g_lock);
 }
 
 /* with g_lock held; a movement replaces the one that still waits */
@@ -690,6 +774,11 @@ static void input_read(XrTime t)
     XrActionsSyncInfo si = {XR_TYPE_ACTIONS_SYNC_INFO, .countActiveActionSets = 1, .activeActionSets = &as};
     const XrResult r = xrSyncActions(g_session, &si);
     const int live = r == XR_SUCCESS;      /* not focused: nothing is pressed */
+    pthread_mutex_lock(&g_lock);
+    const float shake[2] = {g_shake[0], g_shake[1]};
+    g_shake[0] = 0;
+    pthread_mutex_unlock(&g_lock);
+    if (live && shake[0] > 0) vibrate(g_ashake, shake[0], shake[1]);
     if (live) {
         for (int i = 0; i < B_N; ++i) if (btn(g_abtn[i], &on)) { p.buttons |= g_btn[i].x; used(i, g_btn[i].name, 1); }
         for (int i = 0; i < F_N; ++i) used(B_N + i, g_flt[i].name, flt(g_aflt[i], &on) > 0.6f);
@@ -838,7 +927,7 @@ static void report(XrTime shown, XrDuration period, double work)
     if (!since) since = now;
     if (now - since < 10) return;
     host_log("[xr] %.1f pictures/s at %.1f Hz, %d missed, work %.2f ms (worst %.2f)\n", n / (now - since), 1e9 / (double)period, late, 1000 * sum / n, 1000 * top);
-    host_log("[xr] chip %.2f ms (copies %.2f, worst %.2f), eyes at %.0f%%; level pictures: %u shown twice, %u skipped\n", (g_gpu[0] + g_gpu[1]) / n, g_gpu[0] / n, g_gpu_top, 100 * g_scale, g_again, g_missed_pic);
+    host_log("[xr] chip %.2f ms (copies %.2f, worst %.2f), eyes at %.0f%%%s; level pictures: %u shown twice, %u skipped\n", (g_gpu[0] + g_gpu[1]) / n, g_gpu[0] / n, g_gpu_top, 100 * g_scale, g_tight ? ", coarser edges" : "", g_again, g_missed_pic);
     g_gpu[0] = g_gpu[1] = g_gpu_top = 0;
     g_again = g_missed_pic = 0;
     vr_report();
@@ -922,8 +1011,8 @@ static void frame(void)
         int took = 0, took_over = 0, cinema = 0;
         float clip[GX_CLIP] = {0}, dst[4];
         const VkCommandBuffer cb = frame_open();
-        shot_take(cb, &g_screen, 0, &took);
-        shot_take(cb, &g_over, 1, &took_over);
+        shot_take(cb, &g_screen, 0, 0, &took);
+        if (pic.kind != VR_FLAT) shot_take(cb, &g_over, 1, pic.serial, &took_over);
         int took_keys = 0;
         if (g_kb.on && g_kb.fresh && (g_keys.sc || chain_make(&g_keys, KEYS_W, KEYS_H, 1, VK_FORMAT_B8G8R8A8_SRGB, XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT))) {
             if (!g_keys_px[g_at].at) gx_buffer(&g_keys_px[g_at], KEYS_W * KEYS_H * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
@@ -1035,6 +1124,7 @@ static void *headset(void *arg)
     (void)arg;
     pthread_setname_np(pthread_self(), "headset");
     dot_make();
+    fov_make();
     XrViewConfigurationView v[2] = {{XR_TYPE_VIEW_CONFIGURATION_VIEW}, {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
     uint32_t nv = 2;
     if (!OK(xrEnumerateViewConfigurationViews(g_inst_xr, g_sys, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 2, &nv, v)) ||
@@ -1085,15 +1175,20 @@ static int loader_open(void)
 
 static int instance_make(void)
 {
-    static const char *const want[] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME, "XR_VALVE_frame_controller_interaction", XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME};
-    const char *have[3];
+    static const char *const want[] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME, "XR_VALVE_frame_controller_interaction", XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME,
+        XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME, XR_FB_FOVEATION_EXTENSION_NAME, XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME, XR_FB_FOVEATION_VULKAN_EXTENSION_NAME,
+        XR_META_FOVEATION_EYE_TRACKED_EXTENSION_NAME};
+    enum { WANT = sizeof want / sizeof *want };
+    const char *have[WANT];
+    int fov = 0;
     uint32_t n = 0, k = 0;
     xrEnumerateInstanceExtensionProperties(NULL, 0, &n, NULL);
     XrExtensionProperties *p = calloc(n ? n : 1, sizeof *p);
     for (uint32_t i = 0; i < n; ++i) p[i].type = XR_TYPE_EXTENSION_PROPERTIES;
     xrEnumerateInstanceExtensionProperties(NULL, n, &n, p);
-    for (size_t w = 0; w < 3; ++w)
-        for (uint32_t i = 0; i < n; ++i) if (!strcmp(p[i].extensionName, want[w])) { have[k++] = want[w]; break; }
+    for (size_t w = 0; w < WANT; ++w)
+        for (uint32_t i = 0; i < n; ++i) if (!strcmp(p[i].extensionName, want[w])) { have[k++] = want[w]; fov += w >= 3 && w < 7; g_can_gaze |= w == 7; break; }
+    g_can_fov = fov == 4;
     free(p);
     XrInstanceCreateInfo ci = {XR_TYPE_INSTANCE_CREATE_INFO, .applicationInfo = {"Super Mario 64 DS VR", 1, "", 0, XR_API_VERSION_1_0},
                                .enabledExtensionCount = k, .enabledExtensionNames = have};

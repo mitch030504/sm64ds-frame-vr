@@ -37,6 +37,9 @@ hook between_fade _port_gpu_card_inter_fade
 hook between_fade256 _port_gpu_card_inter_fade256
 hook between_fade_off _port_gpu_card_inter_fade_off
 hook between_cut _port_gpu_card_inter_cut
+hook between_closing _port_gpu_card_inter_cut_closing
+hook shake ?ShakeFromPoint@dCamera_c@@QAEXPBUVector3@@H@Z
+data health _gPlayerHealth
 hook between_glide _port_gpu_card_inter_glide
 hook between_scroll _port_gpu_card_inter_scroll
 hook between_veil _port_gpu_card_inter_veil
