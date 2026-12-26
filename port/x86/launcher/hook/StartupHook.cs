@@ -23,10 +23,11 @@ internal static class StartupHook
         if (!string.IsNullOrEmpty(kit)) AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", kit.TrimEnd('/') + "/");
         if (Environment.GetEnvironmentVariable("LIBGL_KOPPER_DRI2") != null) DrawOnChip();
         if (Root == null) return;
-        Environment.SetEnvironmentVariable("SM64DS_STEAM_DIR", Root + "/cache/steam");
-        Directory.CreateDirectory(Root + "/cache/steam/userdata/1");
         Environment.SetEnvironmentVariable("SM64DS_F6_PID", Environment.ProcessId.ToString());       // win_ui.c, report_key
         f6 = PosixSignalRegistration.Create((PosixSignal)10, c => { c.Cancel = true; OnScreen(() => _ = Report()); });
+        if (!File.Exists(Root + Adds)) return;                                                       // the Quest: no Steam
+        Environment.SetEnvironmentVariable("SM64DS_STEAM_DIR", Root + "/cache/steam");
+        Directory.CreateDirectory(Root + "/cache/steam/userdata/1");
         if (System.Reflection.Assembly.GetEntryAssembly()?.GetType("SM64DSLauncher.Ava.SteamShortcut")?.GetProperty("IsSteamRunning") is { } asks) asks.SetValue(null, (Func<bool>)AddToSteam);
         else Console.Error.WriteLine("add to Steam: not found in this launcher");
     }
@@ -51,6 +52,7 @@ internal static class StartupHook
         catch (Exception e) { Console.Error.WriteLine("the launcher draws on the processor: " + e); }
     }
 
+    const string Adds = "/src/port/x86/launcher/add-to-steam.sh";
     static readonly string? Root = Environment.GetEnvironmentVariable("SM64DS_VR_ROOT");
     static PosixSignalRegistration? f6;
     static bool open;
@@ -64,7 +66,7 @@ internal static class StartupHook
     {
         var made = Root + "/cache/steam/userdata/1";
         if (Directory.Exists(made)) Directory.Delete(made, true);
-        using var p = Process.Start(new ProcessStartInfo(Root + "/src/port/x86/launcher/add-to-steam.sh") { RedirectStandardOutput = true })!;
+        using var p = Process.Start(new ProcessStartInfo(Root + Adds) { RedirectStandardOutput = true })!;
         var said = p.StandardOutput.ReadToEnd().Trim();
         p.WaitForExit();
         var ok = p.ExitCode == 0;
@@ -114,6 +116,7 @@ internal static class StartupHook
 
     static int Main(string[] args)
     {
+        var open = Open.Where(n => n != "MediaFoundation.Available" || Environment.GetEnvironmentVariable("SM64DS_NO_VIDEO") == null).ToArray();    // Android: no video.c there
         var bytes = File.ReadAllBytes(args[0]);
         using var pe = new PEReader(new MemoryStream(bytes));
         var md = pe.GetMetadataReader();
@@ -124,7 +127,7 @@ internal static class StartupHook
         foreach (var t in md.TypeDefinitions.Select(md.GetTypeDefinition))
             foreach (var m in t.GetMethods().Select(md.GetMethodDefinition))
             {
-                if (m.RelativeVirtualAddress == 0 || md.GetString(m.Name) is var name && !Open.Contains(md.GetString(t.Name) + "." + name) && name != "ApplyZipTo") continue;
+                if (m.RelativeVirtualAddress == 0 || md.GetString(m.Name) is var name && !open.Contains(md.GetString(t.Name) + "." + name) && name != "ApplyZipTo") continue;
                 var s = pe.PEHeaders.SectionHeaders[pe.PEHeaders.GetContainingSectionIndex(m.RelativeVirtualAddress)];
                 var at = m.RelativeVirtualAddress - s.VirtualAddress + s.PointerToRawData;
                 var size = pe.GetMethodBody(m.RelativeVirtualAddress).Size;
@@ -147,7 +150,7 @@ internal static class StartupHook
             for (int i = 0, k; (k = bytes.AsSpan(i).IndexOf(from)) >= 0; i += k + from.Length) { to.CopyTo(bytes, i + k); names++; }
         }
         File.WriteAllBytes(args[0], bytes);
-        Console.WriteLine($"{done} of {Open.Length} places opened, {slashes} of 4 slashes turned, {names} of 9 names");
-        return done == Open.Length && slashes == 4 && names == 9 ? 0 : 1;
+        Console.WriteLine($"{done} of {open.Length} places opened, {slashes} of 4 slashes turned, {names} of 9 names");
+        return done == open.Length && slashes == 4 && names == 9 ? 0 : 1;
     }
 }

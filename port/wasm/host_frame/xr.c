@@ -21,6 +21,10 @@
 
 #define XR_USE_GRAPHICS_API_VULKAN
 #define XR_NO_PROTOTYPES
+#ifdef __ANDROID__
+#include <jni.h>
+#define XR_USE_PLATFORM_ANDROID
+#endif
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
@@ -40,7 +44,7 @@
     X(xrCreateReferenceSpace) X(xrEnumerateViewConfigurationViews) X(xrLocateViews) X(xrCreateActionSpace) X(xrLocateSpace) X(xrWaitFrame) X(xrBeginFrame) X(xrEndFrame) \
     X(xrEnumerateSwapchainFormats) X(xrCreateSwapchain) X(xrDestroySwapchain) X(xrEnumerateSwapchainImages) \
     X(xrAcquireSwapchainImage) X(xrWaitSwapchainImage) X(xrReleaseSwapchainImage) X(xrCreateActionSet) X(xrCreateAction) \
-    X(xrSuggestInteractionProfileBindings) X(xrAttachSessionActionSets) X(xrSyncActions) X(xrGetActionStateBoolean) \
+    X(xrSuggestInteractionProfileBindings) X(xrGetCurrentInteractionProfile) X(xrPathToString) X(xrAttachSessionActionSets) X(xrSyncActions) X(xrGetActionStateBoolean) \
     X(xrGetActionStateFloat) X(xrGetActionStateVector2f) X(xrGetActionStatePose) X(xrApplyHapticFeedback) \
     X(xrGetVulkanGraphicsRequirements2KHR) X(xrCreateVulkanInstanceKHR) X(xrGetVulkanGraphicsDevice2KHR) X(xrCreateVulkanDeviceKHR)
 #define OPTIONAL_FUNCTIONS(X) X(xrEnumerateDisplayRefreshRatesFB) X(xrRequestDisplayRefreshRateFB) X(xrGetDisplayRefreshRateFB) \
@@ -303,10 +307,21 @@ static void chain_free(Chain *c)
 }
 
 /* maps: room for one density map an image, or NULL */
+static int g_rgba;                                      /* the runtime has no pictures with blue first, which is how the game's are */
+static void order_pick(void)
+{
+    int64_t f[64];
+    uint32_t n = 0;
+    int bgra = 0, rgba = 0;
+    if (!OK(xrEnumerateSwapchainFormats(g_session, 64, &n, f))) return;
+    for (uint32_t i = 0; i < n; ++i) { bgra |= f[i] == VK_FORMAT_B8G8R8A8_SRGB; rgba |= f[i] == VK_FORMAT_R8G8B8A8_SRGB; }
+    g_rgba = rgba && (!bgra || getenv("SM64_HOST_XR_TOUCH"));
+    if (g_rgba) host_log("[xr] pictures with red first\n");
+}
 static int chain_make_maps(Chain *c, uint32_t w, uint32_t h, uint32_t layers, VkFormat f, XrSwapchainUsageFlags use, XrSwapchainImageFoveationVulkanFB *maps, uint32_t room)
 {
     memset(c, 0, sizeof *c);
-    XrSwapchainCreateInfo ci = {XR_TYPE_SWAPCHAIN_CREATE_INFO, .usageFlags = use, .format = f, .sampleCount = 1, .width = w, .height = h,
+    XrSwapchainCreateInfo ci = {XR_TYPE_SWAPCHAIN_CREATE_INFO, .usageFlags = use, .format = g_rgba && f == VK_FORMAT_B8G8R8A8_SRGB ? VK_FORMAT_R8G8B8A8_SRGB : f, .sampleCount = 1, .width = w, .height = h,
                                 .faceCount = 1, .arraySize = layers, .mipCount = 1};
     XrSwapchainCreateInfoFoveationFB fi = {XR_TYPE_SWAPCHAIN_CREATE_INFO_FOVEATION_FB, .flags = XR_SWAPCHAIN_CREATE_FOVEATION_FRAGMENT_DENSITY_MAP_BIT_FB};
     if (maps) ci.next = &fi;
@@ -393,6 +408,11 @@ static Shot g_shot[2 * (GX_FRAMES + 3) + 6];       /* the panel has one for ever
 static Chain g_screen, g_over, g_dot, g_beam;
 static int g_screen_dst[4], g_over_dst[4];           /* the second under g_lock */
 
+static void px_copy(uint32_t *to, const uint32_t *from, size_t n)
+{
+    if (!g_rgba) { memcpy(to, from, 4 * n); return; }
+    for (size_t i = 0; i < n; ++i) { const uint32_t v = from[i]; to[i] = (v & 0xFF00FF00u) | (v & 255) << 16 | (v >> 16 & 255); }
+}
 static int shot_put(const uint8_t *row0, int64_t stride, const uint32_t *const *row, int w, int h, const int *dst, unsigned serial)
 {
     const int over = row != NULL;
@@ -412,12 +432,12 @@ static int shot_put(const uint8_t *row0, int64_t stride, const uint32_t *const *
     uint32_t *to = s->buf.at;
     s->bands = 0;
     for (int y = 0; y < h; ++y, to += w) {
-        if (!over) { memcpy(to, row0 + y * stride, 4u * (uint32_t)w); continue; }
+        if (!over) { px_copy(to, (const uint32_t *)(row0 + y * stride), (size_t)w); continue; }
         if (!row[y]) continue;
         int *b = s->bands ? s->band[s->bands - 1] : NULL;
         if (b && (y - b[1] < 8 || s->bands == 16)) memset(to - (y - b[1]) * w, 0, 4u * (uint32_t)w * (uint32_t)(y - b[1]));
         else { b = s->band[s->bands++]; b[0] = y; }
-        memcpy(to, row[y], 4u * (uint32_t)w);
+        px_copy(to, row[y], (size_t)w);
         b[1] = y + 1;
     }
     s->w = w;
@@ -495,7 +515,7 @@ static void shot_take(VkCommandBuffer cb, Chain *c, int over, unsigned serial, i
 
 /* ----------------------------------------------------------------------------- the eyes */
 /* The game's colours are blended as they are, not as light: the chip draws through a view that knows of no sRGB. */
-#define EYE_FORMAT VK_FORMAT_B8G8R8A8_UNORM
+#define EYE_FORMAT (g_rgba ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM)
 #define EYE_SAMPLES VK_SAMPLE_COUNT_4_BIT
 typedef struct { Chain c; VkImageView view[8], map[8]; GxImage soft, depth; } Eyes;
 static Eyes g_eyes, g_cinema;      /* what is around the player; the screen with depth */
@@ -548,9 +568,11 @@ static void fov_make(void)
     }
 }
 
+static const char *look_at(float *after);
 static int eyes_make(Eyes *e, uint32_t w, uint32_t h)
 {
-    const XrSwapchainUsageFlags use = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    const XrSwapchainUsageFlags use = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT |
+        (look_at(&(float){0}) ? XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT : 0);
     XrSwapchainImageFoveationVulkanFB maps[8] = {{XR_TYPE_SWAPCHAIN_IMAGE_FOVEATION_VULKAN_FB}};
     int sharp = 0;
     if (e == &g_eyes && g_fov[0]) {
@@ -580,6 +602,47 @@ static int eyes_make(Eyes *e, uint32_t w, uint32_t h)
     return 1;
 }
 
+/* SM64_HOST_XR_SHOT=SECONDS:FILE.ppm: what the eyes get so long after the first level picture, left and right, at half size. For tests and reports: not every headset lets others look */
+static GxBuffer g_look;
+static const char *look_at(float *after)
+{
+    static const char *e;
+    static float t;
+    if (!e) { const char *v = getenv("SM64_HOST_XR_SHOT"), *c = v ? strchr(v, ':') : NULL; e = c ? c + 1 : ""; t = c ? strtof(v, NULL) : 0; }
+    *after = t;
+    return *e ? e : NULL;
+}
+static void look_take(VkCommandBuffer cb, VkImage img, uint32_t w, uint32_t h)
+{
+    static double from;
+    float after;
+    if (!look_at(&after) || g_look.at) return;
+    if (!from) from = now_s();
+    if (now_s() - from < after) return;
+    gx_buffer(&g_look, 8ull * w * h, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    const VkBufferImageCopy c = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 2}, .imageExtent = {w, h, 1}};
+    gx_barrier(cb, img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    vkCmdCopyImageToBuffer(cb, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_look.buf, 1, &c);
+    gx_barrier(cb, img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+}
+static void look_save(uint32_t w, uint32_t h)
+{
+    static int done;
+    float after;
+    if (!g_look.at || done) return;
+    done = 1;
+    vkWaitForFences(g_vk.dev, 1, &g_fence[g_at], VK_TRUE, UINT64_MAX);
+    FILE *f = fopen(look_at(&after), "wb");
+    if (!f) { host_log("[xr] the picture cannot be saved\n"); return; }
+    fprintf(f, "P6 %u %u 255\n", w / 2 * 2, h / 2);
+    for (uint32_t y = 0; y < h / 2; ++y) for (uint32_t x = 0; x < w / 2 * 2; ++x) {
+        const uint32_t v = ((const uint32_t *)g_look.at)[(x >= w / 2 ? w * h : 0) + 2 * y * w + 2 * (x % (w / 2))], a = v & 255, g = v >> 8 & 255, b = v >> 16 & 255;
+        fputc((int)(g_rgba ? a : b), f); fputc((int)g, f); fputc((int)(g_rgba ? b : a), f);
+    }
+    fclose(f);
+    host_log("[xr] picture saved\n");
+}
+
 /* one picture for both eyes: the game's, or without a scene the room around the screen */
 static int eyes_draw(VkCommandBuffer cb, Eyes *e, GxScene *scene, const float *clip)
 {
@@ -604,6 +667,7 @@ static int eyes_draw(VkCommandBuffer cb, Eyes *e, GxScene *scene, const float *c
         const GxTarget t = {.colour = e->soft.view, .resolve = to, .depth = e->depth.view, .format = EYE_FORMAT, .samples = EYE_SAMPLES,
                             .w = e == &g_eyes ? eye_size(e->c.w) : e->c.w, .h = e == &g_eyes ? eye_size(e->c.h) : e->c.h, .views = 2, .clip = clip, .frame = g_at, .density = e->map[e->c.at]};
         gx_scene_draw(scene, cb, &t);
+        if (e == &g_eyes) look_take(cb, img, t.w, t.h);
         return 1;
     }
     VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = to, .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -653,7 +717,8 @@ static const struct { const char *name, *path; } g_flt[F_N] = {
     {"left_trigger", "/user/hand/left/input/trigger/value"}, {"right_trigger", "/user/hand/right/input/trigger/value"},
     {"left_grip", "/user/hand/left/input/squeeze/value"}, {"right_grip", "/user/hand/right/input/squeeze/value"}};
 static XrActionSet g_set;
-static XrAction g_abtn[B_N], g_aflt[F_N], g_astick[2], g_aaim[2], g_ahaptic[2], g_ashake;
+static XrAction g_abtn[B_N], g_aflt[F_N], g_astick[2], g_aaim[2], g_ahaptic[2], g_ashake, g_amenu;      /* g_amenu: Touch's only menu button, Menu and View in one */
+static int g_frame_pads;                /* the runtime knows the Frame's controllers */
 static XrSpace g_aim[2];
 static int g_hand = 1;               /* the one that points: 0 left, 1 right */
 
@@ -687,11 +752,37 @@ static int actions_make(void)
     BIND(g_ashake, "/user/hand/left/output/haptic");
     XrInteractionProfileSuggestedBinding sb = {XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING,
         .interactionProfile = path_of("/interaction_profiles/valve/frame_controller_valve"), .countSuggestedBindings = n, .suggestedBindings = b};
-    if (!OK(xrSuggestInteractionProfileBindings(g_inst_xr, &sb))) return 0;
+    int known = g_frame_pads && OK(xrSuggestInteractionProfileBindings(g_inst_xr, &sb));
+    /* Touch (Quest): the same, but x and y are on the left, there is no d-pad and there are no shoulders */
+    XrActionSuggestedBinding q[B_N + F_N + 8];
+    uint32_t m = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        int k = 0;
+        while (k < B_N && g_abtn[k] != b[i].action) ++k;
+        if (k == B_X || k == B_Y) q[m++] = (XrActionSuggestedBinding){b[i].action, path_of(k == B_X ? "/user/hand/left/input/x/click" : "/user/hand/left/input/y/click")};
+        else if (k == B_N || k == B_A || k == B_B || k == B_LSTICK || k == B_RSTICK) q[m++] = b[i];
+    }
+    q[m++] = (XrActionSuggestedBinding){g_amenu = action("menu_or_view", XR_ACTION_TYPE_BOOLEAN_INPUT), path_of("/user/hand/left/input/menu/click")};
+    sb.interactionProfile = path_of("/interaction_profiles/oculus/touch_controller"); sb.countSuggestedBindings = m; sb.suggestedBindings = q;
+    known |= OK(xrSuggestInteractionProfileBindings(g_inst_xr, &sb));
+    if (!known) return 0;
     XrActionSpaceCreateInfo pi = {XR_TYPE_ACTION_SPACE_CREATE_INFO, .poseInActionSpace = NOWHERE};
     for (int i = 0; i < 2; ++i) { pi.action = g_aaim[i]; if (!OK(xrCreateActionSpace(g_session, &pi, &g_aim[i]))) return 0; }
     XrSessionActionSetsAttachInfo ai = {XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO, .countActionSets = 1, .actionSets = &g_set};
     return OK(xrAttachSessionActionSets(g_session, &ai));
+}
+
+/* which kind of controller the runtime says each hand holds */
+static void kind_log(void)
+{
+    for (int i = 0; i < 2; ++i) {
+        XrInteractionProfileState ps = {XR_TYPE_INTERACTION_PROFILE_STATE};
+        char kind[XR_MAX_PATH_LENGTH] = "none";
+        uint32_t len;
+        const XrResult r = xrGetCurrentInteractionProfile(g_session, path_of(i ? "/user/hand/right" : "/user/hand/left"), &ps);
+        if (XR_SUCCEEDED(r) && ps.interactionProfile) xrPathToString(g_inst_xr, ps.interactionProfile, sizeof kind, &len, kind);
+        host_log("[xr] %s hand: %s (%d)\n", i ? "right" : "left", kind, r);
+    }
 }
 
 static float flt(XrAction a, int *on)
@@ -940,7 +1031,9 @@ static void input_read(XrTime t)
         for (int i = 0; i < B_N; ++i) if (btn(g_abtn[i], &on)) { p.buttons |= g_btn[i].x; used(i, g_btn[i].name, 1); }
         for (int i = 0; i < F_N; ++i) used(B_N + i, g_flt[i].name, flt(g_aflt[i], &on) > 0.6f);
         /* View: a tap is Back, given when it is let go; a hold puts the screen in front of the player */
-        const int view = btn(g_abtn[B_VIEW], &on);
+        static int touch;                                       /* Touch's menu button: a tap is Menu, a hold is View's */
+        const int one = btn(g_amenu, &on), view = btn(g_abtn[B_VIEW], &on) || one;
+        if (one) { touch = 1; used(B_N + F_N + 2, "menu_or_view", 1); } else if (view) touch = 0;
         const double now = now_s();
         if (view && !view_since) { view_since = now; view_done = 0; }
         const float up = view ? stick(g_astick[1], &on).y : 0;
@@ -950,7 +1043,7 @@ static void input_read(XrTime t)
         if (view && !view_done && now - view_since > HOLD_RECENTRE) { recentre(t, 1); rumble(0.6f, 0.05); view_done = 1; }
         static double back_until;
         if (!view && view_since) { if (!view_done) back_until = now + 0.1; view_since = 0; }
-        if (now < back_until) p.buttons |= 0x20;
+        if (now < back_until) p.buttons |= touch ? 0x10 : 0x20;
         p.lt = (uint8_t)(255 * flt(g_aflt[F_LT], &on));
         p.rt = (uint8_t)(255 * flt(g_aflt[F_RT], &on));
         const XrVector2f l = stick(g_astick[0], &on), rs = view ? (XrVector2f){0, 0} : stick(g_astick[1], &on);
@@ -1036,6 +1129,7 @@ static void events(void)
             event_put(0x10, 0, 0);
             pthread_mutex_unlock(&g_lock);
         }
+        if (e.type == XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED) kind_log();
         if (e.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) g_moved = ((const XrEventDataReferenceSpaceChangePending *)(const void *)&e)->changeTime;
         if (e.type != XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) continue;
         const XrSessionState s = ((const XrEventDataSessionStateChanged *)(const void *)&e)->state;
@@ -1203,6 +1297,7 @@ static void frame(void)
         if (g_kb.on && g_kb.fresh && (g_keys.sc || chain_make(&g_keys, KEYS_W, KEYS_H, 1, VK_FORMAT_B8G8R8A8_SRGB, XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT))) {
             if (!g_keys_px[g_at].at) gx_buffer(&g_keys_px[g_at], KEYS_W * KEYS_H * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
             keys_draw(g_keys_px[g_at].at, g_kb.shift, g_kb.down);
+            if (g_rgba) px_copy(g_keys_px[g_at].at, g_keys_px[g_at].at, KEYS_W * KEYS_H);
             copy_to(cb, g_keys_px[g_at].buf, chain_take(&g_keys), KEYS_W, KEYS_H);
             g_kb.fresh = 0;
             took_keys = 1;
@@ -1250,6 +1345,7 @@ static void frame(void)
         }
         ticked(2);
         frame_send();
+        look_save(eye_size(g_eyes.c.w), eye_size(g_eyes.c.h));
         if (took) chain_give(&g_screen);
         if (took_over) chain_give(&g_over);
         if (took_keys) chain_give(&g_keys);
@@ -1354,6 +1450,37 @@ static VkResult make_device(VkPhysicalDevice p, const VkDeviceCreateInfo *ci, Vk
     return OK(xrCreateVulkanDeviceKHR(g_inst_xr, &xi, out, &r)) ? r : VK_ERROR_INITIALIZATION_FAILED;
 }
 
+#ifdef __ANDROID__
+static JavaVM *g_vm;
+static jobject g_activity;
+void SDL_SetMainReady(void);
+void xr_android(void *vm, void *activity) { g_vm = vm; g_activity = activity; SDL_SetMainReady(); }        /* port/x86/quest/main.c, before the game starts */
+/* may the app hear the player? ask: Android puts the question, and the answer is there some time later (port/x86/quest/sound.c) */
+int xr_may_hear(int ask)
+{
+    JNIEnv *e;
+    if (!g_vm) return 0;
+    const int mine = (*g_vm)->GetEnv(g_vm, (void **)&e, JNI_VERSION_1_6) != JNI_OK;
+    if (mine && (*g_vm)->AttachCurrentThread(g_vm, &e, NULL)) return 0;
+    const jclass c = (*e)->GetObjectClass(e, g_activity);
+    const jstring what = (*e)->NewStringUTF(e, "android.permission.RECORD_AUDIO");
+    const int may = !(*e)->CallIntMethod(e, g_activity, (*e)->GetMethodID(e, c, "checkSelfPermission", "(Ljava/lang/String;)I"), what);
+    if (!may && ask) (*e)->CallVoidMethod(e, g_activity, (*e)->GetMethodID(e, c, "requestPermissions", "([Ljava/lang/String;I)V"), (*e)->NewObjectArray(e, 1, (*e)->GetObjectClass(e, what), what), 1);
+    if ((*e)->ExceptionCheck(e)) { (*e)->ExceptionDescribe(e); (*e)->ExceptionClear(e); }
+    if (mine) (*g_vm)->DetachCurrentThread(g_vm);
+    return may;
+}
+/* Android's loader asks the system for the headset's runtime: it wants the app for that */
+static int loader_tell(void)
+{
+    PFN_xrInitializeLoaderKHR init = NULL;
+    JNIEnv *env;
+    if (!g_vm || (*g_vm)->AttachCurrentThread(g_vm, &env, NULL) || XR_FAILED(get_proc(XR_NULL_HANDLE, "xrInitializeLoaderKHR", (PFN_xrVoidFunction *)&init))) return 0;
+    const XrLoaderInitInfoAndroidKHR li = {XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR, .applicationVM = g_vm, .applicationContext = g_activity};
+    return OK(init((const XrLoaderInitInfoBaseHeaderKHR *)&li));
+}
+#endif
+
 static int loader_open(void)
 {
     const char *const at[] = {getenv("SM64_HOST_OPENXR"), "libopenxr_loader.so.1", "/opt/steamvr/bin/linuxarm64/libopenxr_loader.so"};
@@ -1361,6 +1488,9 @@ static int loader_open(void)
     for (size_t i = 0; i < 3 && !so; ++i) if (at[i]) so = dlopen(at[i], RTLD_NOW | RTLD_LOCAL);
     if (so) *(void **)&get_proc = dlsym(so, "xrGetInstanceProcAddr");
     if (!get_proc) { host_log("[xr] no OpenXR loader\n"); return 0; }
+#ifdef __ANDROID__
+    if (!loader_tell()) return 0;
+#endif
 #define LOAD(f) if (XR_FAILED(get_proc(XR_NULL_HANDLE, #f, (PFN_xrVoidFunction *)&f))) return 0;
     FUNCTIONS(LOAD)
     return 1;
@@ -1370,7 +1500,11 @@ static int instance_make(void)
 {
     static const char *const want[] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME, "XR_VALVE_frame_controller_interaction", XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME,
         XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME, XR_FB_FOVEATION_EXTENSION_NAME, XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME, XR_FB_FOVEATION_VULKAN_EXTENSION_NAME,
-        XR_META_FOVEATION_EYE_TRACKED_EXTENSION_NAME};
+        XR_META_FOVEATION_EYE_TRACKED_EXTENSION_NAME,
+#ifdef __ANDROID__
+        XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME,
+#endif
+    };
     enum { WANT = sizeof want / sizeof *want };
     const char *have[WANT];
     int fov = 0;
@@ -1380,11 +1514,19 @@ static int instance_make(void)
     for (uint32_t i = 0; i < n; ++i) p[i].type = XR_TYPE_EXTENSION_PROPERTIES;
     xrEnumerateInstanceExtensionProperties(NULL, n, &n, p);
     for (size_t w = 0; w < WANT; ++w)
-        for (uint32_t i = 0; i < n; ++i) if (!strcmp(p[i].extensionName, want[w])) { have[k++] = want[w]; fov += w >= 3 && w < 7; g_can_gaze |= w == 7; break; }
+        for (uint32_t i = 0; i < n; ++i) if (!strcmp(p[i].extensionName, want[w])) {
+            if ((w == 1 || w == 7) && getenv("SM64_HOST_XR_TOUCH")) break;        /* tests, as on a Quest 3: its controllers, no eye tracking, and red first (order_pick) */
+            have[k++] = want[w]; fov += w >= 3 && w < 7; g_can_gaze |= w == 7; g_frame_pads |= w == 1;
+            break;
+        }
     g_can_fov = fov == 4;
     free(p);
     XrInstanceCreateInfo ci = {XR_TYPE_INSTANCE_CREATE_INFO, .applicationInfo = {"Super Mario 64 DS VR", 1, "", 0, XR_API_VERSION_1_0},
                                .enabledExtensionCount = k, .enabledExtensionNames = have};
+#ifdef __ANDROID__
+    const XrInstanceCreateInfoAndroidKHR ai = {XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR, .applicationVM = g_vm, .applicationActivity = g_activity};
+    ci.next = &ai;
+#endif
     if (!OK(xrCreateInstance(&ci, &g_inst_xr))) return 0;
 #define LOAD_I(f) if (XR_FAILED(get_proc(g_inst_xr, #f, (PFN_xrVoidFunction *)&f))) { host_log("[xr] no " #f "\n"); return 0; }
 #define LOAD_O(f) if (XR_FAILED(get_proc(g_inst_xr, #f, (PFN_xrVoidFunction *)&f))) f = NULL;
@@ -1399,7 +1541,12 @@ static void refresh_pick(void)
     float r[16], best = 0, is = 0;
     uint32_t n = 0;
     if (!xrEnumerateDisplayRefreshRatesFB || XR_FAILED(xrEnumerateDisplayRefreshRatesFB(g_session, 16, &n, r))) return;
-    for (uint32_t i = 0; i < n; ++i) if (r[i] > best && r[i] < 121) best = r[i];
+#ifdef __ANDROID__
+    const float most = 91;                                                   /* a Quest 3 has a slower chip than the Frame; and three pictures for each of the game's */
+#else
+    const float most = 121;
+#endif
+    for (uint32_t i = 0; i < n; ++i) if (r[i] > best && r[i] < most) best = r[i];
     if (best > 0) OK(xrRequestDisplayRefreshRateFB(g_session, best));
     xrGetDisplayRefreshRateFB(g_session, &is);
     host_log("[xr] %u refresh rates, the highest %.0f Hz, now %.0f Hz\n", n, best, is);
@@ -1409,11 +1556,13 @@ static int start(void)
 {
     const char *e = getenv("SM64_HOST_XR"), *v = getenv("SDL_VIDEODRIVER");
     if ((e && *e == '0') || (v && !strcmp(v, "dummy"))) return 0;
+#ifndef __ANDROID__                                                         /* there the system does it, and a Quest has other cores */
     /* SteamOS keeps a user's programs on the slow cores: ask for the fast ones, for every thread from here on */
     cpu_set_t fast;
     CPU_ZERO(&fast);
     for (int i = 5; i < 8; ++i) CPU_SET(i, &fast);
     if (sched_setaffinity(0, sizeof fast, &fast)) host_log("[xr] the fast cores are not to be had\n");
+#endif
     if (!loader_open() || !instance_make()) return 0;
     static const GxMaker how = {make_instance, pick_device, make_device};
     if (!gx_vk_open(&how)) return 0;
@@ -1424,6 +1573,7 @@ static int start(void)
     ri.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
     if (!OK(xrCreateReferenceSpace(g_session, &ri, &g_head)) || !actions_make()) return 0;
     refresh_pick();
+    order_pick();
     VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = g_vk.family};
     VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT};
     if (vkCreateCommandPool(g_vk.dev, &pi, NULL, &g_pool)) return 0;

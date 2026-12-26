@@ -150,7 +150,12 @@ static void sdl_up(void)
     xr_start();
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0)
+#ifdef __ANDROID__
+    enum { PADS = 0 };                         /* SDL finds them through its own Java; the headset's come from OpenXR */
+#else
+    enum { PADS = SDL_INIT_GAMECONTROLLER };
+#endif
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | PADS | SDL_INIT_EVENTS) != 0)
         host_fatal("SDL_Init: %s", SDL_GetError());
     g_sdl_up = 1;
 }

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- under the name of Avalonia's X11 part, with its version and public key, or the launcher would not take it. AVALONIA: a folder with the launcher's own Avalonia files and Avalonia.Headless.dll -->
+  <PropertyGroup><AssemblyName>Avalonia.X11</AssemblyName><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable><AllowUnsafeBlocks>true</AllowUnsafeBlocks><NuGetAudit>false</NuGetAudit>
+    <AssemblyVersion>12.0.0.0</AssemblyVersion><AssemblyVersion Condition="'$(AVALONIA_VERSION)' != ''">$(AVALONIA_VERSION).0</AssemblyVersion><SignAssembly>true</SignAssembly><PublicSign>true</PublicSign><AssemblyOriginatorKeyFile>avalonia.snk</AssemblyOriginatorKeyFile></PropertyGroup>
+  <ItemGroup><Reference Include="$(AVALONIA)/Avalonia.Base.dll;$(AVALONIA)/Avalonia.Controls.dll;$(AVALONIA)/Avalonia.Headless.dll;$(AVALONIA)/Avalonia.Dialogs.dll;$(AVALONIA)/Avalonia.dll" /></ItemGroup>
+</Project>

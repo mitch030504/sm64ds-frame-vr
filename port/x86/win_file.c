@@ -13,6 +13,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -438,7 +439,7 @@ void win_next(void)                                            /* the last thing
     for (int i = 0; i < n; ++i) if (!ITS(environ[i])) e[k++] = environ[i];
     for (int i = 0; i < g_envs; ++i) if (ITS(g_env[i])) e[k++] = g_env[i];
     #undef ITS
-    close_range(3, ~0u, CLOSE_RANGE_CLOEXEC);
+    syscall(SYS_close_range, 3, ~0u, 4u /* CLOEXEC */);
     execve(g_self, g_next, e);
     perror("[win] starting again");
 }

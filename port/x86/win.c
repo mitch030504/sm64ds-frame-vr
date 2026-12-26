@@ -14,7 +14,7 @@
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <time.h>
-#include <ucontext.h>
+#include "fiber.h"
 #include <unistd.h>
 #include "run.h"
 #include "host_x86.h"
@@ -491,6 +491,9 @@ static void thread_end(u32 code)
 /* The headset gives a game its cores 5 to 7 (xr.c); 7 is a quarter faster: for the game's own thread alone, from its first level on. What it starts goes where there is room. */
 void win_core(int first)
 {
+#ifdef __ANDROID__
+    (void)first; return;                                                     /* Android places an app's threads itself, and another headset has other cores */
+#endif
     cpu_set_t s; CPU_ZERO(&s);
     for (int k = first; k < 8; ++k) CPU_SET(k, &s);
     sched_setaffinity(0, sizeof s, &s);
@@ -535,7 +538,7 @@ W(SetPriorityClass, 2) { return 1; }
 W(SetProcessInformation, 4) { return 1; }
 
 /* ---------------------------------------------------------------- fibers: the DS's own threads */
-typedef struct Fiber { ucontext_t u; Cpu cpu; u32 start, arg, list, base, limit; void *stack; } Fiber;
+typedef struct Fiber { FiberRegs u; Cpu cpu; u32 start, arg, list, base, limit; void *stack; } Fiber;
 static Fiber *g_fiber[1024];
 static u32 fiber_new(u32 arg, Fiber **out)
 {
@@ -562,8 +565,7 @@ W(CreateFiber, 3)
     f->start = a[1]; f->cpu.esp = s + n - 64; f->cpu.cw = 0x27F; f->cpu.mxcsr = 0x1F80; f->list = ~0u; f->base = s + n; f->limit = s;
     const size_t room = 16u << 20;
     f->stack = mmap(NULL, room, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
-    getcontext(&f->u); f->u.uc_stack.ss_sp = f->stack; f->u.uc_stack.ss_size = room; f->u.uc_link = NULL;
-    makecontext(&f->u, fiber_main, 0);
+    fiber_ready(&f->u, f->stack, room, fiber_main);
     return at;
 }
 W(SwitchToFiber, 1)
@@ -577,7 +579,7 @@ W(SwitchToFiber, 1)
     if (!home) home = &me->cpu;
     if (to->stack) to->cpu.fs = t;
     me->now = to->stack ? &to->cpu : home;
-    swapcontext(&from->u, &to->u);
+    FIBER_SWAP(&from->u, &to->u);
     return 0;
 }
 W(DeleteFiber, 1)

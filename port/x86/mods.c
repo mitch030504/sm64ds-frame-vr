@@ -2,8 +2,8 @@
    where a DLL would be. Some mods also write into the game's own code. A jump over a function's start is followed; a function changed inside is made
    anew from the bytes that stand there now (mod.sh live), and takes the old one's place. */
 #include <dlfcn.h>
+#include <errno.h>
 #include <openssl/sha.h>
-#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
@@ -35,7 +35,9 @@ static int tool(const char *what, const char *a, const char *b)       /* mod.sh;
     if (!sh) { fprintf(stderr, "[mods] X86_MOD_SH is not set: %s can't be made\n", a); return 0; }
     char *const v[] = {(char *)sh, (char *)what, g_kit, g_app, (char *)a, (char *)b, NULL};
     win_leave();
-    if (!posix_spawn(&p, sh, NULL, NULL, v, environ)) while (waitpid(p, &st, 0) < 0) { }
+    /* not posix_spawn: on Android its child shares our memory and there takes our handler for watched pages out of the runtime's list (win.c, on_fault) */
+    if (!(p = fork())) { execve(sh, v, environ); _exit(127); }
+    if (p > 0) while (waitpid(p, &st, 0) < 0 && errno == EINTR) { }
     win_enter();
     return WIFEXITED(st) && !WEXITSTATUS(st);
 }

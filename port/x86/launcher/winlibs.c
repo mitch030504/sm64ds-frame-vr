@@ -27,6 +27,9 @@ uint32_t XInputGetState(uint32_t i, XState *s)
     static int pads = -2;                                                    /* on its screen in the headset: what screen.c says of the two controllers */
     if (pads == -2) { char at[256]; const char *d = getenv("SM64DS_SCREEN"); snprintf(at, sizeof at, "%s/pad", d ? d : ""); pads = d && *d == '/' ? open(at, O_RDONLY) : -1; }
     if (pads >= 0) return pread(pads, s, sizeof *s, 0) == sizeof *s ? 0 : 1167;
+#ifdef __ANDROID__
+    return 1167;                                                             /* SDL's gamepads want its Java there */
+#endif
     if (!up) { SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0"); SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1"); up = SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) ? -1 : 1; }
     if (up < 0) return 1167;
     SDL_GameControllerUpdate();

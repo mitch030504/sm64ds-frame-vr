@@ -37,8 +37,8 @@ settings stay. In the launcher's settings, "make shortcuts" puts it in the menu 
 <details><summary>Without the AppImage, in a terminal or over SSH</summary>
 
 ```
-curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.2.13.tar.gz | tar xz
-cd sm64ds-frame-vr-0.2.13
+curl -L https://github.com/mitch030504/sm64ds-frame-vr/archive/refs/tags/v0.3.0.tar.gz | tar xz
+cd sm64ds-frame-vr-0.3.0
 port/x86/launcher/install.sh ~/Downloads/your-game.nds
 ~/sm64ds-vr/src/port/x86/launcher/add-to-steam.sh
 ```
@@ -52,6 +52,24 @@ The launcher also fetches updates of the game. The headset then translates the n
 VR part until this repository has been adapted to it. To update the VR part, open the AppImage of a newer version.
 
 To remove it, run `~/sm64ds-vr/src/port/x86/launcher/add-to-menu.sh remove` if you made shortcuts, then delete `~/sm64ds-vr` and the entry in Steam. Your saves are in `~/sm64ds-vr/kit/save`.
+
+## Meta Quest 3 and 3S: not tried on one yet
+
+There is an app for the Quest too, `SM64DS-VR-quest.apk` in the [releases](https://github.com/mitch030504/sm64ds-frame-vr/releases). **Nobody has run it on a
+real Quest.** It was made and tested in the Android that is built into the Steam Frame, set to behave like a Quest where that is possible. It may not start,
+or run too slowly. If you have a Quest 3, please say in an [issue](https://github.com/mitch030504/sm64ds-frame-vr/issues) what happens, with the `.log` files from the folder below.
+
+It is the same game with the same launcher, online play and mods, and it also makes everything on the headset itself.
+
+1. Switch on [developer mode](https://developers.meta.com/vr/documentation/android-apps/enable-developer-mode/) and connect the headset to a computer.
+2. Install the app with SideQuest, or with `adb install SM64DS-VR-quest.apk`.
+3. Start it once: it is under "Unknown sources". It fetches Tango's release (100 MB) and then says that it wants your `.nds` file.
+4. Copy the file to the headset's folder `Android/data/io.github.mitch030504.sm64dsvr/files`, or use
+   `adb push YOUR.nds /sdcard/Android/data/io.github.mitch030504.sm64dsvr/files/`. The app sees it by itself.
+5. Wait while it makes the game: about eight minutes, once, and again after an update of the game. Keep the headset awake. It needs 1.5 GB of room.
+
+Reports (F6) end up in that folder too. For your own mods: copy the file there, press "Add a mod file" and go to `home`, then `from the PC`. There is no eye tracking on these headsets, so the picture is always sharpest in
+the middle. It cannot be in Meta's store: the store asks for an Android level at which an app may not run programs it made itself. Removing the app removes your saves with it.
 
 ## Controls
 
@@ -108,6 +126,6 @@ Tests: `port/x86/difftest.py` compares the translation with the original machine
 MIT, see [LICENSE](LICENSE). The game's port is by [Tango](https://github.com/tangosdev/sm64ds-pc-port) and everyone in its credits. Parts of the Linux
 host come from [h2ug's PS3 version](https://github.com/h2ug/sm64ds-ps3). [stb_image](https://github.com/nothings/stb) is by Sean Barrett (public domain
 or MIT), the [OpenXR headers](https://github.com/KhronosGroup/OpenXR-SDK) are by the Khronos Group (Apache 2.0 or MIT). Written with Claude, Anthropic's
-coding assistant.
+coding assistant. What the Quest app brings along, and its licences, is listed in `assets/LICENSES.txt` inside it; `port/x86/quest/build/all.sh` makes it.
 
 Super Mario 64 DS belongs to Nintendo. This project is not connected with Nintendo.

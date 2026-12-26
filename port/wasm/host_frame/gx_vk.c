@@ -9,6 +9,7 @@
  * the game gives up lives until the last scene that shows it is loaded with something else. */
 #include <math.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -253,8 +254,7 @@ static VkResult own_device(VkPhysicalDevice p, const VkDeviceCreateInfo *ci, VkD
 
 static void vk_start(void);
 
-/* with ordinary images too: the runtime's are not made for it */
-static int density_has(const char *name, VkPhysicalDeviceFragmentDensityMapFeaturesEXT *fd)
+static int extension_has(const char *name)
 {
     uint32_t n = 0;
     int has = 0;
@@ -263,31 +263,76 @@ static int density_has(const char *name, VkPhysicalDeviceFragmentDensityMapFeatu
     if (p && vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &n, p) == VK_SUCCESS)
         for (uint32_t i = 0; i < n; ++i) has |= !strcmp(p[i].extensionName, name);
     free(p);
+    return has;
+}
+/* with ordinary images too: the runtime's are not made for it */
+static int density_has(const char *name, VkPhysicalDeviceFragmentDensityMapFeaturesEXT *fd)
+{
+    const int has = extension_has(name);
     VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = fd};
     if (has) vkGetPhysicalDeviceFeatures2(g_vk.phys, &f2);
     return has && fd->fragmentDensityMap && fd->fragmentDensityMapNonSubsampledImages;
 }
 
+#ifdef __ANDROID__
+#define X(f) PFN_vk##f gx_vk##f;
+GX_LATER(X)
+#undef X
+static int later(void)
+{
+    int ok = 1;
+#define X(f) if (!(gx_vk##f = (PFN_vk##f)vkGetDeviceProcAddr(g_vk.dev, "vk" #f)) && !(gx_vk##f = (PFN_vk##f)vkGetDeviceProcAddr(g_vk.dev, "vk" #f "KHR")) && \
+        !(gx_vk##f = (PFN_vk##f)vkGetDeviceProcAddr(g_vk.dev, "vk" #f "EXT"))) { fprintf(stderr, "[gx] no vk" #f "\n"); ok = 0; }
+    GX_LATER(X)
+#undef X
+    return ok;
+}
+#else
+static int later(void) { return 1; }
+#endif
+
 int gx_vk_open(const GxMaker *m)
 {
     static const GxMaker own = {own_instance, own_pick, own_device};
     if (!m) m = &own;
-    VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "SM64DS", .apiVersion = VK_API_VERSION_1_3};
+#ifdef __ANDROID__
+    const int pretend = getenv("SM64_HOST_VK_OLD") != NULL;                  /* tests: a driver from before Vulkan 1.3 */
+#else
+    enum { pretend = 0 };
+#endif
+    VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "SM64DS", .apiVersion = pretend ? VK_API_VERSION_1_1 : VK_API_VERSION_1_3};
     VkInstanceCreateInfo ii = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
     if (m->instance(&ii, &g_vk.inst) != VK_SUCCESS || m->pick(g_vk.inst, &g_vk.phys) != VK_SUCCESS) return 0;
+    VkPhysicalDeviceProperties pr;
+    vkGetPhysicalDeviceProperties(g_vk.phys, &pr);
+    fprintf(stderr, "[gx] %s, Vulkan %u.%u.%u\n", pr.deviceName, VK_API_VERSION_MAJOR(pr.apiVersion), VK_API_VERSION_MINOR(pr.apiVersion), VK_API_VERSION_PATCH(pr.apiVersion));
     float one = 1;
     VkDeviceQueueCreateInfo q = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueCount = 1, .pQueuePriorities = &one};
-    VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .dynamicRendering = 1, .shaderDemoteToHelperInvocation = 1, .synchronization2 = 1};
-    VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &f13, .multiview = 1};
+    VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures fh = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES, .shaderDemoteToHelperInvocation = 1};
+    VkPhysicalDeviceSynchronization2Features fs = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES, .synchronization2 = 1};
+    VkPhysicalDeviceDynamicRenderingFeatures fr = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES, .pNext = &fs, .dynamicRendering = 1};
+    VkPhysicalDeviceMultiviewFeatures fm = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES, .pNext = &fr, .multiview = 1};
+    /* before 1.3 the same things have names of their own (Android only: later()) */
+    static const char *const before[] = {"VK_KHR_create_renderpass2", "VK_KHR_depth_stencil_resolve", "VK_KHR_dynamic_rendering", "VK_KHR_synchronization2",
+        "VK_EXT_shader_demote_to_helper_invocation", "VK_EXT_extended_dynamic_state"};
+    enum { BEFORE = sizeof before / sizeof *before };
+    const char *ext[BEFORE + 1];
+    uint32_t ne = 0;
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT fe = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT, .extendedDynamicState = 1};
+    const int old = pretend || pr.apiVersion < VK_API_VERSION_1_3;
+    for (int i = 0; old && i < BEFORE; ++i) if (extension_has(before[i])) ext[ne++] = before[i]; else fprintf(stderr, "[gx] no %s\n", before[i]);
+    void **end = &fs.pNext;
+    if (!old || extension_has(before[4])) { *end = &fh; end = &fh.pNext; }
+    if (old) { *end = &fe; end = &fe.pNext; }
     VkPhysicalDeviceFeatures f = {.samplerAnisotropy = 1};
     static const char *const density = VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME;
     VkPhysicalDeviceFragmentDensityMapFeaturesEXT fd = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_FEATURES_EXT};
     g_vk.density = density_has(density, &fd);
     fd.fragmentDensityMapDynamic = 0;
-    if (g_vk.density) f13.pNext = &fd;
-    VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f11, .queueCreateInfoCount = 1, .pQueueCreateInfos = &q, .pEnabledFeatures = &f,
-                             .enabledExtensionCount = g_vk.density ? 1 : 0, .ppEnabledExtensionNames = &density};
-    if (m->device(g_vk.phys, &di, &g_vk.dev) != VK_SUCCESS) return 0;
+    if (g_vk.density) { *end = &fd; ext[ne++] = density; }
+    VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &fm, .queueCreateInfoCount = 1, .pQueueCreateInfos = &q, .pEnabledFeatures = &f,
+                             .enabledExtensionCount = ne, .ppEnabledExtensionNames = ext};
+    if (m->device(g_vk.phys, &di, &g_vk.dev) != VK_SUCCESS || !later()) { fprintf(stderr, "[gx] the chip or its driver lacks something of Vulkan\n"); return 0; }
     vkGetDeviceQueue(g_vk.dev, 0, 0, &g_vk.queue);
     vk_start();
     return 1;

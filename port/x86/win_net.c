@@ -155,6 +155,7 @@ W(WinHttpSendRequest, 7)                         /* (request, headers, their len
     char *h = a[1] ? text(a[1], a[2] == ~0u ? ~0u : a[2]) : NULL, *q = NULL;
     for (char *t = h ? strtok_r(h, "\r\n", &q) : NULL; t; t = strtok_r(NULL, "\r\n", &q)) l = curl_slist_append(l, t);
     void *body = NULL; if (a[4]) { body = malloc(a[4]); memcpy(body, AT(a[3]), a[4]); }
+    const char *ca = getenv("CURL_CA_BUNDLE"); if (ca) curl_easy_setopt(u, CURLOPT_CAINFO, ca);      /* Android: port/x86/quest/main.c; the library itself does not look there */
     curl_easy_setopt(u, CURLOPT_URL, url); curl_easy_setopt(u, CURLOPT_USERAGENT, s->text); curl_easy_setopt(u, CURLOPT_NOSIGNAL, 1L);
     if (strcmp(w->verb, "GET") && *w->verb) {
         if (!strcmp(w->verb, "HEAD")) curl_easy_setopt(u, CURLOPT_NOBODY, 1L);

@@ -788,6 +788,18 @@ def work(part):
             print("cannot translate %x: %r" % (a, e), file=sys.stderr); out.append((a, "void f_%x(Cpu *c) { trap(c, 0x%xu); }" % (a, a), 0))
     return out, odd, calls
 
+def spread(parts, n):
+    """work() on each part in processes of their own, n at a time, the results in order; nobody waits for a slow one. Not mp's Pool: that wants semaphores, which an Android app does not have"""
+    ctx, rest, busy, done, at = mp.get_context("fork"), enumerate(parts), {}, {}, 0
+    while True:
+        while len(busy) < n and (job := next(rest, None)):
+            r, w = ctx.Pipe(False)
+            p = ctx.Process(target=lambda: w.send(work(job[1]))); p.start(); w.close(); busy[r] = job[0], p
+        if not busy: return
+        for r in mp.connection.wait(list(busy)):
+            i, p = busy.pop(r); done[i] = r.recv(); p.join(); r.close()
+        while at in done: yield done.pop(at); at += 1
+
 def main():
     global IMG, MD, STARTS
     ap = argparse.ArgumentParser(); ap.add_argument("kit"); ap.add_argument("out"); ap.add_argument("-j", type=int, default=4); ap.add_argument("--only", nargs="*"); ap.add_argument("--per", type=int, default=250); ap.add_argument("--hooks", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooks.txt"))
@@ -803,17 +815,16 @@ def main():
     if a.only: todo = [f for f in todo if any(o in n for o in a.only for n in IMG.names.get(f, [])) or "%x" % f in a.only]
     os.makedirs(a.out, exist_ok=True)
     odd, total, files = collections.Counter(), 0, 0
-    with mp.get_context("fork").Pool(a.j) as pool:
-        parts, k, made = [todo[i:i + a.per] for i in range(0, len(todo), a.per)], -1, set(todo)
-        while parts:
-          called = set()
-          for out, o, calls in pool.imap(work, parts):
-            k += 1; called |= calls
-            text = '#include "cpu.h"\n#include "funcs.h"\n' + "\n".join(t for _, t, _ in out) + "\n"
-            p = os.path.join(a.out, "x%03d.c" % k); files += 1; total += sum(n for _, _, n in out); odd += o
-            if not os.path.exists(p) or open(p).read() != text: open(p, "w").write(text)
-          more = sorted(x for x in called - made if IMG.t0 <= x < IMG.t1) if not a.only and not a.live else []       # called, but without a name
-          made |= set(more); todo += more; parts = [more[i:i + a.per] for i in range(0, len(more), a.per)]
+    parts, k, made = [todo[i:i + a.per] for i in range(0, len(todo), a.per)], -1, set(todo)
+    while parts:
+      called = set()
+      for out, o, calls in spread(parts, a.j):
+        k += 1; called |= calls
+        text = '#include "cpu.h"\n#include "funcs.h"\n' + "\n".join(t for _, t, _ in out) + "\n"
+        p = os.path.join(a.out, "x%03d.c" % k); files += 1; total += sum(n for _, _, n in out); odd += o
+        if not os.path.exists(p) or open(p).read() != text: open(p, "w").write(text)
+      more = sorted(x for x in called - made if IMG.t0 <= x < IMG.t1) if not a.only and not a.live else []       # called, but without a name
+      made |= set(more); todo += more; parts = [more[i:i + a.per] for i in range(0, len(more), a.per)]
     open(os.path.join(a.out, "funcs.h"), "w").write("".join("void f_%x(Cpu *c);\n" % f for f in sorted(STARTS | loose | set(todo) | (IMG.known or set()))) + "".join("void o_%x(Cpu *c);\n" % f for f in sorted(IMG.hooks)))
     open(os.path.join(a.out, "hooks.h"), "w").write("/* our own code in place of the program's: void HOOK_x(Cpu *c); the original stays callable as ORIG_x */\n" + "".join("#define HOOK_%s f_%x\n#define ORIG_%s o_%x\nvoid f_%x(Cpu *c); void o_%x(Cpu *c);\n" % (n, f, n, f, f, f) for f, n in sorted(IMG.hooks.items())) + "".join("#define AT_%s 0x%xu\n" % x for x in sorted(IMG.data.items())))
     if part:                                                 # a library of its own: everything in it stays inside but this

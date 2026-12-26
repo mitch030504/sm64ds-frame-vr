@@ -33,6 +33,13 @@ static const uint8_t g_font[95][5] = {
     {252,24,36,36,24},{24,36,36,24,252},{124,8,4,4,8},{72,84,84,84,36},{4,4,63,68,36},{60,64,64,32,124},{28,32,64,32,28},{60,64,48,64,60},{68,40,16,40,68},{76,144,144,144,124},{68,100,84,76,68},{0,8,54,65,0},{0,0,119,0,0},{0,65,54,8,0},{2,1,2,4,2}};
 
 static void box(uint32_t *px, int x0, int y0, int x1, int y1, uint32_t c) { for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) px[y * KEYS_W + x] = c; }
+void keys_text(uint32_t *px, int wide, int x, int y, int dot, const char *s, uint32_t colour)
+{
+    for (; *s; ++s, x += 6 * dot) {
+        const uint8_t *l = g_font[*s >= 32 && *s < 127 ? *s - 32 : '?' - 32];
+        for (int c = 0; c < 5 * dot; ++c) for (int b = 0; b < 8 * dot; ++b) if (l[c / dot] >> b / dot & 1) px[(y + b) * wide + x + c] = colour;
+    }
+}
 static void place(const Key *k, int r[4]) { r[0] = k->at * UNIT + 4; r[1] = 8 + k->row * TALL + 4; r[2] = (k->at + k->wide) * UNIT - 4; r[3] = 8 + (k->row + 1) * TALL - 4; }
 
 void keys_draw(uint32_t *px, int shift, int down)
@@ -45,11 +52,7 @@ void keys_draw(uint32_t *px, int shift, int down)
         int r[4];
         place(k, r);
         box(px, r[0], r[1], r[2], r[3], i == down ? 0xFFF0B020u : k->vk == KEYS_SHIFT && shift ? 0xFFB07818u : k->row < 2 ? 0xFF2C4A78u : k->row == 6 ? 0xFF3C6040u : 0xFF3A4054u);
-        int x = (r[0] + r[2] - (6 * n - 1) * dot) / 2;
-        const int y = (r[1] + r[3] - 7 * dot) / 2;
-        for (; *s; ++s, x += 6 * dot)
-            for (int c = 0; c < 5; ++c) for (int b = 0; b < 8; ++b)
-                if (g_font[*s - 32][c] >> b & 1) box(px, x + c * dot, y + b * dot, x + (c + 1) * dot, y + (b + 1) * dot, 0xFFFFFFFFu);
+        keys_text(px, KEYS_W, (r[0] + r[2] - (6 * n - 1) * dot) / 2, (r[1] + r[3] - 7 * dot) / 2, dot, s, 0xFFFFFFFFu);
     }
 }
 

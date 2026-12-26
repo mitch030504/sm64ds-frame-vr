@@ -15,7 +15,7 @@ def edit(path, change):
 
 def config(j, fresh): return {**j, "GameExeRelativePath": "sm64ds-vr"}
 def settings(j, fresh):                                                     # the width: more than any screen has, the launcher then takes 95 % of the panel
-    return {**j, **({"FrameRate": 120, "SmoothMotion": 1, "RenderScale": 4, "MinigameHiRes": 1, "MouseCapture": False} if fresh else {}), "LauncherWidth": 4000}
+    return {**j, **({"FrameRate": 120, "SmoothMotion": 1, "RenderScale": 4, "MinigameHiRes": 1, "MouseCapture": False, **({"MovingBackground": False} if "ANDROID_ROOT" in os.environ else {})} if fresh else {}), "LauncherWidth": 4000}
 
 
 if __name__ == "__main__":

@@ -13,6 +13,21 @@ typedef struct {
     VkQueue queue;
 } GxDevice;
 extern GxDevice g_vk;
+#ifdef __ANDROID__
+/* Android's libvulkan names these only from version 13 on: they come from the driver (gx_vk_open) */
+#define GX_LATER(X) X(CmdBeginRendering) X(CmdEndRendering) X(CmdPipelineBarrier2) X(CmdSetCullMode) X(CmdSetDepthCompareOp) X(CmdSetDepthWriteEnable) X(CmdSetStencilOp) X(QueueSubmit2)
+#define X(f) extern PFN_vk##f gx_vk##f;
+GX_LATER(X)
+#undef X
+#define vkCmdBeginRendering gx_vkCmdBeginRendering
+#define vkCmdEndRendering gx_vkCmdEndRendering
+#define vkCmdPipelineBarrier2 gx_vkCmdPipelineBarrier2
+#define vkCmdSetCullMode gx_vkCmdSetCullMode
+#define vkCmdSetDepthCompareOp gx_vkCmdSetDepthCompareOp
+#define vkCmdSetDepthWriteEnable gx_vkCmdSetDepthWriteEnable
+#define vkCmdSetStencilOp gx_vkCmdSetStencilOp
+#define vkQueueSubmit2 gx_vkQueueSubmit2
+#endif
 
 /* One picture's 3D: the triangles as the module made them, copied, so that it can be drawn again and again. */
 typedef struct GxScene GxScene;
