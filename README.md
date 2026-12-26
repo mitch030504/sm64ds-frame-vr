@@ -70,6 +70,7 @@ It is the same game with the same launcher, online play and mods, and it also ma
 
 Reports (F6) end up in that folder too. For your own mods: copy the file there, press "Add a mod file" and go to `home`, then `from the PC`. There is no eye tracking on these headsets, so the picture is always sharpest in
 the middle. It cannot be in Meta's store: the store asks for an Android level at which an app may not run programs it made itself. Removing the app removes your saves with it.
+It does not run in Venture, which cannot start other programs for an app. On a Steam Frame use the AppImage.
 
 ## Controls
 
