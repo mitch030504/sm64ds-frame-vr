@@ -68,6 +68,12 @@ void vr_fade(float out[4], float fade, int white, float dark)
     out[3] = (1 - fade) * left;
 }
 
+int vr_calm(VrCalm *c, float heading, double now)
+{
+    if (!c->from) c->from = now;
+    if (!c->since || fabsf(remainderf(heading - c->at, 6.2831853f)) > 0.09f) { c->at = heading; c->since = now; }
+    return now - c->since > 0.5 || now - c->from > 4;
+}
 float vr_ground(float below, float over, float most) { return below > -1e6f || over > most ? below : over; }
 int vr_floor(const float t[3][3], const float up[3], const float eye[3], float *h)
 {

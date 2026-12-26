@@ -71,6 +71,11 @@ int main(void)
     w.view = VR_MARIO; LOOK(0.5f); NEAR(at[2], -0.3f * VR_UNITS); NEAR(e.pos[1] * VR_UNITS, -26 + (1.4f + 0.2f) * VR_UNITS);
     vr_rig(&g, both, NULL, 2, &w); NEAR(g.yaw, 0); NEAR(g.at[1], 0);
     NEAR(vr_snap(0, 0.25f, 30), 0); NEAR(vr_snap(0, 0.33f, 30), 0.5236f); NEAR(vr_snap(3.1f, -3.0f, 30), 3.1f); NEAR(vr_snap(0, 2, 30), 2); NEAR(vr_snap(0, 0.1f, 0), 0.1f);
+    VrCalm q = {0};                                                            /* turns for a second, then looks one way, across the back */
+    for (int i = 0; i < 10; ++i) assert(!vr_calm(&q, 0.2f * (float)i, 1 + 0.1 * i));
+    assert(!vr_calm(&q, 3.13f, 2.1) && !vr_calm(&q, -3.13f, 2.5) && vr_calm(&q, 3.14f, 2.7));
+    q = (VrCalm){0}; int until = 0; while (!vr_calm(&q, 0.5f * (float)until, 1 + 0.1 * until)) ++until;
+    assert(until >= 39 && until <= 42);                                        /* never still: 4 seconds */
     puts("vr_view: ok");
     return 0;
 }

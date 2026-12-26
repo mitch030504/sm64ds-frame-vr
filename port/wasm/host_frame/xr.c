@@ -105,8 +105,25 @@ static XrPosef from_base(float x, float y, float z) { return (XrPosef){g_base.or
 static int g_room;                 /* the headset can show the room behind the picture */
 static double g_veil;              /* when the player was last put somewhere else: the picture comes up out of black */
 static XrSpaceLocationFlags g_located;      /* the last one's */
+/* SM64_HOST_HEAD="SECONDS:DEGREES ...", a test aid: the player's head turns like this from the start, to the left above 0, and all of it is seen (a dark room is not) */
+static int head_played(XrPosef *p)
+{
+    static const char *at;
+    static double from;
+    if (!at) { at = getenv("SM64_HOST_HEAD"); if (!at) at = ""; from = now_s(); }
+    float t0 = 0, a0 = 0, t1, a1, yaw = 0;
+    const float now = (float)(now_s() - from);
+    int n, any = 0;
+    for (const char *c = at; sscanf(c, "%f:%f%n", &t1, &a1, &n) == 2; c += n, t0 = t1, a0 = a1, any = 1)
+        if (!any || now >= t1) yaw = a1;
+        else if (now > t0) yaw = a0 + (a1 - a0) * (now - t0) / (t1 - t0);
+    yaw /= 57.29578f;
+    if (any) *p = (XrPosef){{0, sinf(yaw / 2), 0, cosf(yaw / 2)}, {0, 0, 0}};
+    return any;
+}
 static int located(XrSpace s, XrTime t, XrPosef *p)
 {
+    if (s == g_head && head_played(p)) { g_located = 15; return 1; }
     const XrSpaceLocationFlags need = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
     XrSpaceLocation l = {XR_TYPE_SPACE_LOCATION};
     if (XR_FAILED(xrLocateSpace(s, g_local, t, &l)) || (l.locationFlags & need) != need) return 0;
@@ -123,6 +140,8 @@ static int unworn(void)
     if (is < 0) { const char *e = getenv("SM64_HOST_XR_AWAKE"); is = e && *e == '1'; }
     return is;
 }
+
+static int laid(void) { XrPosef h; return unworn() && !head_played(&h); }      /* no head to go by, not even a played one */
 
 static void recentre(XrTime t, int again)
 {
@@ -141,7 +160,56 @@ static void recentre(XrTime t, int again)
     g_based = now;
     host_log("[xr] centre: head at %.2f %.2f %.2f looks %.0f degrees up, heading %.0f%s\n", h.position.x, h.position.y, h.position.z,
              asinf(fminf(fmaxf(f.y, -1), 1)) * 57.29578f, yaw * 57.29578f, now < 2 ? ", remembered" : now < 3 ? ", turning seen" : "");
-    if (unworn()) g_base = h;
+    if (laid()) g_base = h;
+}
+
+/* The launcher's screen, the game and that screen again are one place to the player, but three programs: each leaves in SM64DS_SCREEN (screen.sh) where that was */
+static const char *place_file(void)
+{
+    static char at[300];
+    const char *d = getenv("SM64DS_SCREEN");
+    if (!d || *d != '/') return NULL;
+    snprintf(at, sizeof at, "%s/place", d);
+    return at;
+}
+static void place_leave(void)
+{
+    const char *at = place_file();
+    FILE *f = at && g_based == 3 ? fopen(at, "w") : NULL;
+    if (!f) return;
+    const XrVector3f a = turn(g_base.orientation, (XrVector3f){0, 0, -1});
+    fprintf(f, "%f %f %f %f\n", g_base.position.x, g_base.position.y, g_base.position.z, atan2f(-a.x, -a.z));
+    fclose(f);
+}
+static float heading_of(const XrPosef *h) { const XrVector3f f = turn(h->orientation, (XrVector3f){0, 0, -1}); return atan2f(-f.x, -f.z); }
+/* The first seconds, instead of where the head happened to look at the start: the place that was left, if the player is still there; or ahead as they last set it
+   in SteamVR (the origin of LOCAL), if that is about where they look; or where they look once they look somewhere */
+static void settle(XrTime t, double now)
+{
+    static int done;
+    static VrCalm calm;
+    XrPosef h;
+    if (done || !g_focused || g_based < 3 || !located(g_head, t, &h)) return;
+    const char *at = calm.from ? NULL : place_file();
+    FILE *f = at ? fopen(at, "r") : NULL;
+    XrVector3f p; float yaw;
+    const int left = f && fscanf(f, "%f %f %f %f", &p.x, &p.y, &p.z, &yaw) == 4;
+    if (f) fclose(f);
+    if (left && hypotf(h.position.x - p.x, h.position.z - p.z) < 0.6f && fabsf(h.position.y - p.y) < 0.3f && fabsf(remainderf(heading_of(&h) - yaw, 6.2831853f)) < 1.05f) {
+        g_base = (XrPosef){{0, sinf(yaw / 2), 0, cosf(yaw / 2)}, p};
+        host_log("[xr] centre: where the player was, %.2f %.2f %.2f heading %.0f; the head looks to %.0f\n", p.x, p.y, p.z, yaw * 57.29578f, heading_of(&h) * 57.29578f);
+        done = 1;
+    } else if (laid()) done = 1;
+    else if (fabsf(heading_of(&h)) < 0.6f && hypotf(h.position.x, h.position.z) < 0.6f) {
+        if (fabsf(heading_of(&g_base)) > 0.09f) g_veil = now;
+        g_base.orientation = NOWHERE.orientation;
+        host_log("[xr] centre: ahead as in SteamVR; the head looks to %.0f\n", heading_of(&h) * 57.29578f);
+        done = 1;
+    }
+    else if (vr_calm(&calm, heading_of(&h), now)) {
+        done = 1;
+        if (fabsf(remainderf(heading_of(&h) - heading_of(&g_base), 6.2831853f)) > 0.09f) { recentre(t, 1); g_veil = now; }
+    }
 }
 
 /* The player comes to sit where they are now: when a level starts, and when they have been well away from their place for a
@@ -152,7 +220,7 @@ static void centre_keep(XrTime t, int kind, double now)
     static double off_since;
     XrPosef h;
     if (kind == VR_FLAT) flat = 1;
-    if (unworn() || !g_focused || g_based < 3 || !located(g_head, t, &h)) { off_since = 0; return; }
+    if (laid() || !g_focused || g_based < 3 || !located(g_head, t, &h)) { off_since = 0; return; }
     const XrVector3f d = sub(h.position, g_base.position), f = turn(inverse(g_base.orientation), turn(h.orientation, (XrVector3f){0, 0, -1}));
     const float turned = fabsf(atan2f(-f.x, -f.z));
     const int off = hypotf(d.x, d.z) > 0.6f || fabsf(d.y) > 0.3f || (kind == VR_FLAT && turned > 0.6f && fabsf(f.y) < 0.8f);
@@ -161,7 +229,8 @@ static void centre_keep(XrTime t, int kind, double now)
     if (!(kind == VR_PLAY && flat) && !(off && now - off_since > 1.5)) return;
     const XrQuaternionf was = g_base.orientation;
     recentre(t, 1);
-    if (kind != VR_FLAT && !flat) g_base.orientation = was;
+    if (kind != VR_FLAT && (!flat || turned < 0.6f)) g_base.orientation = was;      /* a level opens where the screen stood, not where they glance */
+    host_log("[xr] centre: ahead is %.0f\n", heading_of(&g_base) * 57.29578f);
     if (kind == VR_PLAY) flat = 0;
     off_since = 0;
     g_veil = now;
@@ -1088,11 +1157,15 @@ static void frame(void)
     for (size_t i = 0; i < sizeof g_shot / sizeof *g_shot; ++i)
         if (g_shot[i].state == S_GPU && g_shot[i].frame == g_at) g_shot[i].state = S_FREE;
     pthread_mutex_unlock(&g_lock);
-    if (g_moved && fs.predictedDisplayTime >= g_moved) { g_moved = 0; g_based = 0; }
-    /* in the dark it may never see: later than this the world stays where it is */
+    if (g_moved && fs.predictedDisplayTime >= g_moved) { g_moved = 0; g_based = 0; if (place_file()) remove(place_file()); }
+    /* in the dark it may not see for long: later than this the world does not turn any more, it only comes to where the player is */
     static double from;
     if (!g_focused || !from) from = t0;
-    if (!g_based || (g_based < 3 && t0 - from < 10)) recentre(fs.predictedDisplayTime, 0);
+    const XrQuaternionf was_ahead = g_base.orientation;
+    const int was_based = g_based;
+    if (g_based < 3) recentre(fs.predictedDisplayTime, 0);
+    if (was_based && g_based > was_based && t0 - from > 10) { g_base.orientation = was_ahead; g_veil = t0; }
+    settle(fs.predictedDisplayTime, t0);
     static uint64_t count;
     VrPicture pic;
     ++count;
@@ -1390,6 +1463,7 @@ void xr_stop(void)
     g_quit = 1;
     pthread_mutex_unlock(&g_lock);
     pthread_join(g_thread, NULL);
+    place_leave();
     vkDeviceWaitIdle(g_vk.dev);
     xrDestroySession(g_session);
     xrDestroyInstance(g_inst_xr);

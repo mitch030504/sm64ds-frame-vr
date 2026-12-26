@@ -23,6 +23,8 @@ void vr_screen_clip(float out[16], const float proj[2], int side, float ipd, flo
 void vr_level(const int32_t view[12], float r[3][3]);
 /* 1: the triangle is above or below the point `eye`, and *h is how much higher it is there, measured along `up` */
 int vr_floor(const float t[3][3], const float up[3], const float eye[3], float *h);
+typedef struct { float at; double since, from; } VrCalm;
+int vr_calm(VrCalm *c, float heading, double now);          /* a head that has just come into the game: 1 when it has looked the same way for half a second, or after 4 seconds */
 float vr_ground(float below, float over, float most);   /* the highest floor under the head (-1e6: none), or, with the head inside a hill, the lowest one over it */
 /* How the player likes to see a level, and what that makes of an eye. RIDE: on the game's camera. TABLE: the level is small and stands before them.
    MARIO: out of Mario's eyes. turn: 0 with the game's camera, or in steps of so many degrees. size: of the world, per cent. */
